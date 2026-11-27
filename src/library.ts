@@ -1,10 +1,12 @@
 import './ui.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
+import { getVaultLockMinutes } from './storage';
 import type { CapturedField, FieldValue, PendingDraft, SavedFilling } from './types';
 import { createUnlockForm } from './unlock-form';
 
 const app = document.querySelector('#app')!; let entries: SavedFilling[] = []; let draft: PendingDraft | undefined; let unlocked = false;
+let libraryLoad = 0;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; }
 function message(type: string, extra: Record<string, unknown> = {}): Promise<any> { return sendMessage<any>({ type, requestId: newRequestId(), ...extra } as any); }
 function show(text: string, kind = 'status'): HTMLElement { const node = el('div', kind, text); return node; }
@@ -14,15 +16,52 @@ function waitInput(value: number | undefined = 0, perField = false): { node: HTM
   const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(MAX_WAIT_AFTER_FILL_MS); input.step = '1'; input.value = hasValue ? String(value) : ''; input.placeholder = perField ? 'Use default' : '0'; input.ariaLabel = perField ? 'Wait after this field in milliseconds, blank uses default' : 'Default wait after each field in milliseconds';
   label.append(input, el('small', undefined, perField ? 'Leave blank to use the filling default.' : 'Applied after each included field is set and verified.')); return { node: label, read: () => { if (perField && input.value.trim() === '') return null; const parsed = Number(input.value); return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_WAIT_AFTER_FILL_MS ? parsed : 0; } };
 }
-function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), renderDraft(), renderLibrary()); app.append(page); }
+function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), settings, renderDraft(), renderLibrary()); app.append(page); }
+function createSettings(): HTMLElement {
+  const card = el('section', 'card');
+  const form = el('form', 'row');
+  const label = el('label', 'editor-field', 'Lock vault after this many minutes of inactivity');
+  const minutes = el('input');
+  minutes.type = 'number';
+  minutes.min = '1';
+  minutes.step = '1';
+  minutes.required = true;
+  minutes.disabled = true;
+  minutes.setAttribute('aria-describedby', 'vault-timeout-help');
+  label.append(minutes);
+  const save = el('button', 'button', 'Save timeout');
+  save.type = 'submit';
+  save.disabled = true;
+  const help = el('p', 'muted small', 'Default: 480 minutes (8 hours).');
+  help.id = 'vault-timeout-help';
+  const feedback = el('div', 'small');
+  feedback.setAttribute('role', 'status');
+  form.append(label, save);
+  card.append(el('h2', undefined, 'Settings'), form, help, feedback);
+  void getVaultLockMinutes().then((value) => {
+    minutes.value = String(value);
+    minutes.disabled = save.disabled = false;
+  }).catch(() => { feedback.textContent = 'Could not load the vault timeout.'; });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const value = minutes.valueAsNumber;
+    minutes.disabled = save.disabled = true;
+    feedback.textContent = '';
+    const response = await sendMessage({ type: 'SET_VAULT_LOCK_MINUTES', requestId: newRequestId(), minutes: value });
+    feedback.textContent = response.ok ? 'Vault timeout saved.' : response.error;
+    minutes.disabled = save.disabled = false;
+  });
+  return card;
+}
+const settings = createSettings();
 function renderUnlock(): HTMLElement {
   const card = el('section', 'card');
   if (unlocked) {
-    card.append(el('div', 'muted', 'Vault is unlocked for this extension session.'));
+    card.append(el('div', 'muted', 'Vault is unlocked.'));
     const lock = el('button', 'button', 'Lock vault');
     lock.addEventListener('click', () => void message('LOCK_VAULT').then(() => { unlocked = false; entries = []; draft = undefined; renderShell(); }));
     card.append(el('div', 'row'), lock);
-  } else card.append(createUnlockForm(() => { unlocked = true; void loadData(); }));
+  } else card.append(createUnlockForm(() => void loadData()));
   return card;
 }
 function renderDraft(): HTMLElement { const card = el('section', `card draft${draft ? '' : ''}`); if (!draft) { card.hidden = true; return card; } card.append(el('h2', undefined, draft.submissionObserved ? 'Save this filling?' : 'Review captured filling'), el('p', 'muted', draft.basedOnEarlierSnapshot ? `This snapshot was captured at ${new Date(draft.capturedAt).toLocaleString()}; recent changes may be missing.` : 'This is a submission attempt, not proof that the server accepted it.'));
@@ -87,5 +126,31 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
 }
 function renderLibrary(): HTMLElement { const wrap = el('section'); let editingId: string | undefined; const header = el('div', 'row'); header.append(el('h2', undefined, 'Your fillings')); const search = document.createElement('input'); search.placeholder = 'Search by name, site, or path'; const render = (): void => renderEntries(wrap, search.value, editingId, (id) => { editingId = id; render(); }); search.addEventListener('input', () => { editingId = undefined; render(); }); header.append(search); const clear = el('button', 'button danger', 'Clear vault'); clear.addEventListener('click', () => { if (confirm('Delete every saved filling and lock the vault?')) void message('CLEAR_VAULT').then(() => { unlocked = false; entries = []; draft = undefined; renderShell(); }); }); header.append(clear); wrap.append(header); render(); return wrap; }
 function renderEntries(wrap: HTMLElement, query: string, editingId?: string, setEditing?: (id?: string) => void): void { wrap.querySelectorAll('.entry-card').forEach((node) => node.remove()); const normalized = query.toLowerCase(); const grouped = entries.filter((entry) => `${entry.name} ${entry.form.origin} ${entry.form.pathname}`.toLowerCase().includes(normalized)); if (!grouped.length) { wrap.append(el('div', 'card entry-card muted', entries.length ? 'No fillings match your search.' : 'No saved fillings yet.')); return; } for (const entry of grouped) { const card = el('article', 'card entry-card'); const layout = el('div', 'entry'); const copy = el('div'); copy.append(el('h3', undefined, entry.name), el('small', undefined, `${entry.form.origin}${entry.form.pathname} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`)); const actions = el('div', 'row'); const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit values'); edit.disabled = editingId === entry.id; edit.addEventListener('click', () => setEditing?.(entry.id)); const rename = el('button', 'button', 'Rename'); rename.addEventListener('click', () => { const name = prompt('New filling name', entry.name); if (name?.trim()) void message('UPDATE_FILLING', { id: entry.id, name: name.trim() }).then((response) => { if (response.ok) void loadData(); }); }); const remove = el('button', 'button danger', 'Delete'); remove.addEventListener('click', () => { if (confirm(`Delete “${entry.name}”?`)) void message('DELETE_FILLING', { id: entry.id }).then((response) => { if (response.ok) void loadData(); }); }); actions.append(edit, rename, remove); layout.append(copy, actions); card.append(layout); if (editingId === entry.id) card.append(renderEntryEditor(entry, () => setEditing?.(undefined))); wrap.append(card); } }
-async function loadData(): Promise<void> { const response = await message('LIST_LIBRARY'); if (!response.ok) { unlocked = false; renderShell(); return; } entries = response.fillings ?? []; const params = new URLSearchParams(location.search); const draftId = params.get('draft'); if (draftId) { const draftResponse = await message('GET_DRAFT', { id: draftId }); draft = draftResponse.ok ? draftResponse.draft : undefined; } else draft = response.drafts?.[0]; renderShell(); }
-void (async () => { const response = await message('LIST_LIBRARY'); if (response.ok) { unlocked = true; entries = response.fillings ?? []; await loadData(); } else renderShell(); })();
+async function loadData(): Promise<void> {
+  const load = ++libraryLoad;
+  const response = await message('LIST_LIBRARY');
+  if (load !== libraryLoad) return;
+  if (!response.ok) {
+    unlocked = false;
+    entries = [];
+    draft = undefined;
+    renderShell();
+    return;
+  }
+  const draftId = new URLSearchParams(location.search).get('draft');
+  const draftResponse = draftId ? await message('GET_DRAFT', { id: draftId }) : undefined;
+  if (load !== libraryLoad) return;
+  unlocked = true;
+  entries = response.fillings ?? [];
+  draft = draftResponse ? draftResponse.ok ? draftResponse.draft : undefined : response.drafts?.[0];
+  renderShell();
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.sessionDataKey || changes.sessionDataKey.newValue !== undefined) return;
+  libraryLoad++;
+  unlocked = false;
+  entries = [];
+  draft = undefined;
+  renderShell();
+});
+void loadData();

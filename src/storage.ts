@@ -3,6 +3,23 @@ import type { PendingDraft, SavedFilling } from './types';
 
 export interface Config { enabledOrigins: string[]; ignoredForms: string[]; debug: boolean; }
 const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: false };
+const VAULT_LOCK_MINUTES_KEY = 'vaultLockMinutes';
+export const MINUTE_MS = 60_000;
+export const DEFAULT_VAULT_LOCK_MINUTES = 8 * 60;
+
+export function isVaultLockMinutes(value: unknown): value is number {
+  return typeof value === 'number' && value >= 1 && Number.isSafeInteger(value) && Number.isSafeInteger(Date.now() + value * MINUTE_MS);
+}
+
+export async function getVaultLockMinutes(): Promise<number> {
+  const value = await getLocal<unknown>(VAULT_LOCK_MINUTES_KEY);
+  return isVaultLockMinutes(value) ? value : DEFAULT_VAULT_LOCK_MINUTES;
+}
+
+export async function setVaultLockMinutes(minutes: number): Promise<void> {
+  if (!isVaultLockMinutes(minutes)) throw new Error('Enter a valid timeout in whole minutes (at least 1).');
+  await setLocal({ [VAULT_LOCK_MINUTES_KEY]: minutes });
+}
 
 export async function getLocal<T>(key: string): Promise<T | undefined> {
   const result = await chrome.storage.local.get(key);

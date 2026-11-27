@@ -9,6 +9,7 @@ export type Message =
   | { type: 'DISABLE_SITE'; requestId: string; tabUrl?: string }
   | { type: 'UNLOCK_VAULT'; requestId: string; passphrase: string }
   | { type: 'LOCK_VAULT'; requestId: string }
+  | { type: 'SET_VAULT_LOCK_MINUTES'; requestId: string; minutes: number }
   | { type: 'LIST_MATCHES'; requestId: string; form: FormIdentity; fields?: CapturedField[] }
   | { type: 'CAPTURE_FORM'; requestId: string; form: FormSnapshot; saveDraft?: boolean }
   | { type: 'SUBMISSION_OBSERVED'; requestId: string; form: FormSnapshot }

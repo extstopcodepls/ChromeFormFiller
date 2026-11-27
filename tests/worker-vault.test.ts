@@ -20,13 +20,16 @@ function deferred() {
 describe('worker vault state', () => {
   let session: Record<string, unknown>;
   let local: Record<string, unknown>;
-  let dispatch: (message: Message) => Promise<Response>;
+  let dispatch: (message: Message, sender?: chrome.runtime.MessageSender) => Promise<Response>;
   let sessionSet: ReturnType<typeof vi.fn>;
   let sessionClear: ReturnType<typeof vi.fn>;
   let sendToTab: ReturnType<typeof vi.fn>;
   let startup: () => void;
   let getScripts: ReturnType<typeof vi.fn>;
   let registerScripts: ReturnType<typeof vi.fn>;
+  let createAlarm: ReturnType<typeof vi.fn>;
+  let onAlarm: (alarm: { name: string }) => void;
+  const optionsPage = { url: 'chrome-extension://test/library.html' };
 
   beforeEach(async () => {
     vi.resetModules();
@@ -38,6 +41,7 @@ describe('worker vault state', () => {
     sendToTab = vi.fn(async () => undefined);
     getScripts = vi.fn(async () => []);
     registerScripts = vi.fn(async () => undefined);
+    createAlarm = vi.fn();
     vi.stubGlobal('chrome', {
       storage: {
         local: { get: vi.fn(async (key) => ({ [key]: local[key] })), set: vi.fn(async (values) => { Object.assign(local, values); }) },
@@ -45,15 +49,16 @@ describe('worker vault state', () => {
       },
       runtime: {
         onMessage: { addListener: (listener: (message: Message, sender: object, respond: (response: Response) => void) => boolean) => {
-          dispatch = (message) => new Promise((resolve) => { listener(message, {}, resolve); });
+          dispatch = (message, sender = {}) => new Promise((resolve) => { listener(message, sender, resolve); });
         } },
+        getURL: (path: string) => `chrome-extension://test/${path}`,
         onStartup: { addListener: (listener: () => void) => { startup = listener; } }, onInstalled: event(),
       },
       tabs: { query: vi.fn(async () => [{ id: 1 }]), sendMessage: sendToTab, onRemoved: event() },
       permissions: { contains: vi.fn(async () => true), onAdded: event(), onRemoved: event() },
       scripting: { getRegisteredContentScripts: getScripts, registerContentScripts: registerScripts, executeScript: vi.fn(async () => undefined) },
       debugger: { onDetach: event() },
-      alarms: { create: vi.fn(), onAlarm: event() },
+      alarms: { create: createAlarm, onAlarm: { addListener: (listener: typeof onAlarm) => { onAlarm = listener; } } },
     });
     await import('../src/worker');
     await dispatch({ type: 'GET_SITE_STATUS', requestId: 'ready' });
@@ -102,18 +107,54 @@ describe('worker vault state', () => {
     expect(await dispatch({ type: 'LIST_LIBRARY', requestId: 'library' })).toMatchObject({ ok: true });
   });
 
-  it('still locks a vault after thirty minutes of inactivity', async () => {
+  it('defaults to locking after eight hours of inactivity', async () => {
+    vi.useFakeTimers();
     await dispatch(unlockMessage);
-    session.activityAt = Date.now() - 30 * 60 * 1000;
+    await vi.advanceTimersByTimeAsync(8 * 60 * 60 * 1000 - 1);
+    expect(await dispatch({ type: 'GET_SITE_STATUS', requestId: 'before-expiry' })).toMatchObject({ status: { unlocked: true } });
+    await vi.advanceTimersByTimeAsync(1);
     expect(await dispatch({ type: 'GET_SITE_STATUS', requestId: 'expired' })).toMatchObject({ ok: true, status: { unlocked: false } });
     expect(session.sessionDataKey).toBeUndefined();
     expect(await dispatch({ type: 'LIST_LIBRARY', requestId: 'locked' })).toMatchObject({ ok: false });
   });
 
+  it('persists a custom timeout and locks from the alarm after the last vault use', async () => {
+    vi.useFakeTimers();
+    expect(await dispatch({ type: 'SET_VAULT_LOCK_MINUTES', requestId: 'settings', minutes: 1 }, optionsPage)).toMatchObject({ ok: true });
+    await dispatch(unlockMessage);
+    const alarm = { name: 'form-filler-vault-lock' };
+    expect(createAlarm).toHaveBeenLastCalledWith(alarm.name, { when: Date.now() + 60_000 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await dispatch({ type: 'LIST_LIBRARY', requestId: 'use' })).toMatchObject({ ok: true });
+    vi.resetModules();
+    await import('../src/worker');
+    await vi.advanceTimersByTimeAsync(30_000);
+    onAlarm(alarm);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.sessionDataKey).toBeDefined();
+    expect(createAlarm).toHaveBeenLastCalledWith(alarm.name, { when: Date.now() + 30_000 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    onAlarm(alarm);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.sessionDataKey).toBeUndefined();
+  });
+
+  it('rejects invalid timeouts and applies a shorter saved timeout immediately', async () => {
+    vi.useFakeTimers();
+    await dispatch(unlockMessage);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    const setting = { type: 'SET_VAULT_LOCK_MINUTES', requestId: 'settings' } as const;
+    expect(await dispatch({ ...setting, minutes: 0 }, optionsPage)).toMatchObject({ ok: false });
+    expect(await dispatch({ ...setting, minutes: 1 }, { url: 'https://example.test' })).toMatchObject({ ok: false });
+    expect(session.sessionDataKey).toBeDefined();
+    expect(await dispatch({ ...setting, minutes: 1 }, optionsPage)).toMatchObject({ ok: true });
+    expect(session.sessionDataKey).toBeUndefined();
+  });
+
   it('does not wait for a page notification response to unlock or expire the vault', async () => {
     sendToTab.mockReturnValue(new Promise(() => {}));
     expect(await dispatch(unlockMessage)).toMatchObject({ ok: true });
-    session.activityAt = Date.now() - 30 * 60 * 1000;
+    session.activityAt = Date.now() - 8 * 60 * 60 * 1000;
     expect(await dispatch({ type: 'GET_SITE_STATUS', requestId: 'expired' })).toMatchObject({ ok: true, status: { unlocked: false } });
     expect(await dispatch(unlockMessage)).toMatchObject({ ok: true });
   });

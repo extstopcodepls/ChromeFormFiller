@@ -1,7 +1,7 @@
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
-import { deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getSession, getVaultMeta, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setSession, setVaultMeta } from './storage';
+import { deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getSession, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
 import { captureFilePaths, replay, safeDebugReason } from './replay';
@@ -9,7 +9,7 @@ import type { FieldValue, FormSnapshot, PendingDraft, SavedFilling, SiteStatus }
 
 const SESSION_KEY = 'sessionDataKey';
 const ACTIVITY_KEY = 'activityAt';
-const LOCK_AFTER = 30 * 60 * 1000;
+const VAULT_LOCK_ALARM = 'form-filler-vault-lock';
 const DRAFT_TTL = 15 * 60 * 1000;
 const MAX_CAPTURE = 1024 * 1024;
 const PENDING_ENABLE_KEY = 'pendingEnableOrigin';
@@ -61,11 +61,23 @@ async function prepareUnlock(passphrase: string, timeoutMs: number): Promise<{ r
     ]);
   } finally { clearTimeout(timer); }
 }
-async function unlockedNow(): Promise<boolean> {
-  const last = await getSession<number>(ACTIVITY_KEY);
-  if (dataKey && last && Date.now() - last < LOCK_AFTER) return true;
-  if (dataKey) await lockVaultNow();
+async function unlockedNow(scheduleLock = false): Promise<boolean> {
+  if (!dataKey) return false;
+  const [last, minutes] = await Promise.all([getSession<number>(ACTIVITY_KEY), getVaultLockMinutes()]);
+  const deadline = (last ?? 0) + minutes * MINUTE_MS;
+  if (last !== undefined && Date.now() < deadline) {
+    if (scheduleLock) await scheduleVaultLock(deadline);
+    return true;
+  }
+  await lockVaultNow();
   return false;
+}
+async function scheduleVaultLock(deadline: number): Promise<void> {
+  try {
+    await chrome.alarms.create(VAULT_LOCK_ALARM, { when: deadline });
+  } catch (error) {
+    console.warn('[Form Filler][worker]', 'Could not schedule the vault lock.', error);
+  }
 }
 async function unlocked(): Promise<boolean> { return withVaultState(unlockedNow); }
 async function requireKey(): Promise<Uint8Array> { return withVaultState(async () => { if (!(await unlockedNow()) || !dataKey) throw new Error('Unlock the vault to save or fill.'); await setSession({ [ACTIVITY_KEY]: Date.now() }); return dataKey; }); }
@@ -212,6 +224,14 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   if (message.type === 'DISABLE_SITE') {
     if (!senderOrigin) throw new Error('No enabled site is active.'); const config = await getConfig(); config.enabledOrigins = config.enabledOrigins.filter((item) => item !== senderOrigin); await setConfig(config); if (dataKey && await unlocked()) await deleteDraftsForOrigin(dataKey, senderOrigin); await unregisterOrigin(senderOrigin); return { ok: true, status: await getSiteStatus(tabId, tabUrl) };
   }
+  if (message.type === 'SET_VAULT_LOCK_MINUTES') {
+    if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) throw new Error('Change the timeout in the extension options.');
+    return withVaultState(async () => {
+      await setVaultLockMinutes(message.minutes);
+      await unlockedNow(true);
+      return { ok: true, requestId: message.requestId };
+    });
+  }
   if (message.type === 'UNLOCK_VAULT') {
     const deadline = Date.now() + 8000;
     return withVaultState(async () => {
@@ -222,7 +242,13 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       // deadline cannot create a vault or unlock it behind the retry's back.
       const { raw, meta } = await prepareUnlock(message.passphrase, remaining);
       if (meta) await setVaultMeta(meta);
-      await setSession({ [SESSION_KEY]: toSessionKey(raw), [ACTIVITY_KEY]: Date.now() }); dataKey = raw; await broadcast({ type: 'VAULT_STATE', unlocked: true }); return { ok: true, message: 'Vault unlocked.' };
+      const minutes = await getVaultLockMinutes();
+      const now = Date.now();
+      await setSession({ [SESSION_KEY]: toSessionKey(raw), [ACTIVITY_KEY]: now });
+      dataKey = raw;
+      await scheduleVaultLock(now + minutes * MINUTE_MS);
+      await broadcast({ type: 'VAULT_STATE', unlocked: true });
+      return { ok: true, message: 'Vault unlocked.' };
     });
   }
   if (message.type === 'LOCK_VAULT') { await lockVault(); return { ok: true, message: 'Vault locked.' }; }
@@ -279,6 +305,13 @@ function installListeners(): void {
   chrome.permissions.onAdded.addListener((permissions) => { void finishPendingEnable(permissions.origins ?? []); });
   chrome.permissions.onRemoved.addListener((permissions) => { for (const removedPattern of permissions.origins ?? []) { void (async () => { const config = await getConfig(); const removed = config.enabledOrigins.filter((item) => permissionPattern(item) === removedPattern); config.enabledOrigins = config.enabledOrigins.filter((item) => !removed.includes(item)); await setConfig(config); for (const origin of removed) await unregisterOrigin(origin); })(); } });
   chrome.tabs.onRemoved.addListener((tabId) => { cancelTabs.add(tabId); }); chrome.debugger.onDetach.addListener(({ tabId }) => { if (tabId !== undefined) cancelTabs.add(tabId); });
-  chrome.alarms.create('form-filler-maintenance', { periodInMinutes: 5 }); chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === 'form-filler-maintenance') void (async () => { await workerReady; if (dataKey && !(await unlocked())) return; if (dataKey) await pendingDrafts(dataKey); })(); });
+  chrome.alarms.create('form-filler-maintenance', { periodInMinutes: 5 });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === VAULT_LOCK_ALARM) {
+      void workerReady.then(() => withVaultState(() => unlockedNow(true)));
+    } else if (alarm.name === 'form-filler-maintenance') {
+      void (async () => { await workerReady; if (await unlocked() && dataKey) await pendingDrafts(dataKey); })();
+    }
+  });
 }
 installListeners();
