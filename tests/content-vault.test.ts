@@ -10,12 +10,16 @@ class Element {
   id = '';
   name = '';
   method = 'get';
-  listeners = new Map<string, () => void>();
+  offsetWidth = 32;
+  offsetHeight = 30;
+  listeners = new Map<string, (event?: unknown) => void>();
   append(...children: Element[]) { this.children.push(...children); }
   replaceChildren(...children: Element[]) { this.children = children; }
   setAttribute() {}
   getAttribute() { return null; }
-  addEventListener(event: string, listener: () => void) { this.listeners.set(event, listener); }
+  getBoundingClientRect() { return { left: 452, top: 16 }; }
+  setPointerCapture() {}
+  addEventListener(event: string, listener: (event?: unknown) => void) { this.listeners.set(event, listener); }
   attachShadow() { const shadow = new Element(); this.children.push(shadow); return shadow; }
   all(): Element[] { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
@@ -25,10 +29,12 @@ describe('content script vault initialization', () => {
   let receive: (message: unknown) => void;
   let sendMessage: ReturnType<typeof vi.fn>;
   let observe: ReturnType<typeof vi.fn>;
+  let stored: Record<string, unknown>;
 
   beforeEach(() => {
     vi.resetModules();
     observe = vi.fn();
+    stored = {};
     sendMessage = vi.fn((message, callback) => {
       if (message.type === 'GET_SITE_STATUS') respondToStatus = callback;
       else callback({ ok: true });
@@ -39,6 +45,10 @@ describe('content script vault initialization', () => {
     vi.stubGlobal('addEventListener', vi.fn());
     vi.stubGlobal('MutationObserver', class { observe = observe; });
     vi.stubGlobal('chrome', {
+      storage: { local: {
+        get: async (key: string) => ({ [key]: stored[key] }),
+        set: async (values: Record<string, unknown>) => { Object.assign(stored, values); },
+      } },
       runtime: {
         sendMessage,
         onMessage: { addListener: (listener: typeof receive) => { receive = listener; } },
@@ -47,6 +57,38 @@ describe('content script vault initialization', () => {
   });
 
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('restores dragged controls across query changes and keeps them visible in a smaller window', async () => {
+    const visit = async (path: string, width: number) => {
+      vi.resetModules();
+      const root = new Element();
+      const forms = [Object.assign(new Element(), { id: 'checkout' }), new Element()];
+      vi.stubGlobal('window', { setTimeout: vi.fn(), clearTimeout: vi.fn() });
+      vi.stubGlobal('location', new URL(path, 'https://example.test'));
+      vi.stubGlobal('innerWidth', width);
+      vi.stubGlobal('innerHeight', 400);
+      vi.stubGlobal('document', { forms, documentElement: root, addEventListener: vi.fn(), createElement: () => new Element(), contains: () => true });
+      await import('../src/content');
+      respondToStatus({ ok: true, status: { enabled: true, unlocked: false } });
+      await vi.waitFor(() => expect(root.children).toHaveLength(2));
+      return root;
+    };
+
+    const first = await visit('/form?campaign=one', 500);
+    const button = first.all().find((node) => node.className === 'trigger')!;
+    const start = { pointerId: 1, button: 0, clientX: 452, clientY: 16 };
+    button.listeners.get('pointerdown')!(start);
+    button.listeners.get('pointermove')!({ ...start, clientX: 320, clientY: 120 });
+    expect(stored).toEqual({});
+    button.listeners.get('pointerup')!(start);
+    expect(Object.values(stored)).toEqual([{ left: 320, top: 120 }]);
+
+    const revisited = await visit('/form?campaign=two#summary', 300);
+    expect(revisited.children[0].style).toMatchObject({ left: '268px', top: '120px' });
+    expect(revisited.children[1].style).toMatchObject({ right: '16px', top: '56px' });
+    const otherPage = await visit('/other', 500);
+    expect(otherPage.children[0].style).toMatchObject({ right: '16px', top: '16px' });
+  });
 
   it('receives an unlock during startup and ignores the older locked status', async () => {
     await import('../src/content');

@@ -21,7 +21,8 @@ const shownSubmissionDrafts = new Set<string>();
 const controllers = new Map<HTMLFormElement, FormController>();
 const delaySubmission = createSubmissionGate();
 
-interface FormController { form: HTMLFormElement; host: HTMLDivElement; button: HTMLButtonElement; menu: HTMLDivElement; status: HTMLDivElement; matches: MatchSummary[]; dragged: boolean; draftId?: string; filledState?: string; filling?: boolean; fillFinished?: Promise<void>; editedDuringFill?: boolean; }
+interface ControlPosition { left: number; top: number; }
+interface FormController { form: HTMLFormElement; host: HTMLDivElement; button: HTMLButtonElement; menu: HTMLDivElement; status: HTMLDivElement; matches: MatchSummary[]; savedPosition?: ControlPosition; draftId?: string; filledState?: string; filling?: boolean; fillFinished?: Promise<void>; editedDuringFill?: boolean; }
 
 function newRequestId(): string { return crypto.randomUUID(); }
 function sendMessage<T>(message: unknown): Promise<T> { return new Promise((resolve) => { chrome.runtime.sendMessage(message, (response: T) => { if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message ?? 'Extension unavailable' } as T); else resolve(response); }); }); }
@@ -137,18 +138,45 @@ function handleEdit(event: Event): void {
     renderMenu(controller);
   }
 }
+function controlPositionKey(form: HTMLFormElement): string {
+  const { origin, pathname } = new URL(location.href);
+  const forms = Array.from(document.forms);
+  const uniqueId = form.id && forms.filter((candidate) => candidate.id === form.id).length === 1;
+  const uniqueName = form.name && forms.filter((candidate) => candidate.name === form.name).length === 1;
+  const locator = uniqueId ? ['id', form.id] : uniqueName ? ['name', form.name] : ['index', forms.indexOf(form)];
+  return `controlPosition:${JSON.stringify([origin, pathname, ...locator])}`;
+}
+function clampPosition(host: HTMLDivElement, { left, top }: ControlPosition): ControlPosition {
+  return {
+    left: Math.round(Math.max(0, Math.min(innerWidth - host.offsetWidth, left))),
+    top: Math.round(Math.max(0, Math.min(innerHeight - host.offsetHeight, top))),
+  };
+}
 function position(controller: FormController): void {
   controller.host.style.display = 'block';
-  if (controller.dragged) return;
+  if (controller.savedPosition) {
+    const { left, top } = clampPosition(controller.host, controller.savedPosition);
+    controller.host.style.left = `${left}px`;
+    controller.host.style.top = `${top}px`;
+    controller.host.style.right = 'auto';
+    return;
+  }
   const index = Array.from(controllers.values()).indexOf(controller);
   controller.host.style.left = 'auto';
   controller.host.style.right = '16px';
   controller.host.style.top = `${16 + Math.max(0, index) * 40}px`;
 }
 function enableDragging(controller: FormController): void {
+  const key = controlPositionKey(controller.form);
   let pointerId: number | undefined; let startX = 0; let startY = 0; let originX = 0; let originY = 0; let moved = false;
+  void chrome.storage.local.get(key).then((items) => {
+    const saved = items[key] as ControlPosition | undefined;
+    if (controller.savedPosition || !saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
+    controller.savedPosition = saved;
+    position(controller);
+  }).catch(() => undefined);
   controller.button.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || pointerId !== undefined) return;
     pointerId = event.pointerId; startX = event.clientX; startY = event.clientY;
     const rect = controller.host.getBoundingClientRect(); originX = rect.left; originY = rect.top; moved = false;
     controller.button.setPointerCapture(pointerId);
@@ -157,15 +185,17 @@ function enableDragging(controller: FormController): void {
     if (pointerId !== event.pointerId) return;
     const dx = event.clientX - startX; const dy = event.clientY - startY;
     if (!moved && Math.hypot(dx, dy) < 4) return;
-    moved = true; controller.dragged = true;
-    const left = Math.max(0, Math.min(innerWidth - controller.host.offsetWidth, originX + dx));
-    const top = Math.max(0, Math.min(innerHeight - controller.host.offsetHeight, originY + dy));
-    controller.host.style.left = `${Math.round(left)}px`; controller.host.style.top = `${Math.round(top)}px`; controller.host.style.right = 'auto';
+    moved = true;
+    controller.savedPosition = clampPosition(controller.host, { left: originX + dx, top: originY + dy });
+    position(controller);
   });
   const finish = (event: PointerEvent): void => {
     if (pointerId !== event.pointerId) return;
     pointerId = undefined;
-    if (moved) { controller.button.dataset.dragged = 'true'; window.setTimeout(() => delete controller.button.dataset.dragged, 0); }
+    if (!moved) return;
+    controller.button.dataset.dragged = 'true';
+    window.setTimeout(() => delete controller.button.dataset.dragged, 0);
+    void chrome.storage.local.set({ [key]: controller.savedPosition }).catch(() => undefined);
   };
   controller.button.addEventListener('pointerup', finish);
   controller.button.addEventListener('pointercancel', finish);
@@ -276,7 +306,7 @@ function buildController(form: HTMLFormElement): FormController {
   const host = document.createElement('div'); host.className = 'form-filler-host'; host.style.position = 'fixed'; host.style.zIndex = '2147483646'; host.style.pointerEvents = 'auto'; const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style'); style.textContent = `:host{all:initial;font-family:system-ui,sans-serif;color:#172033}.wrap{position:relative}.trigger{width:32px;height:30px;border:1px solid #c7d2fe;border-radius:7px;background:#fff;color:#3730a3;box-shadow:0 2px 8px #0002;cursor:grab;font-size:16px;opacity:.4;transition:opacity .15s ease;touch-action:none}.trigger:active{cursor:grabbing}.trigger:hover,.trigger:focus-visible,.trigger[aria-expanded=true]{opacity:1}.trigger:focus-visible,.menu-item:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}.menu{position:absolute;right:0;top:36px;width:260px;max-height:340px;overflow:auto;padding:6px;border:1px solid #dbe1ea;border-radius:10px;background:#fff;box-shadow:0 8px 30px #0003;z-index:2147483647}.menu-item{display:flex;width:100%;align-items:flex-start;gap:8px;flex-direction:column;border:0;border-radius:7px;padding:9px;background:#fff;text-align:left;cursor:pointer}.menu-item:hover{background:#eef2ff}.menu-item small{color:#64748b}.action{border-top:1px solid #eef2f7;border-radius:0;color:#3730a3}.menu-heading{padding:6px 9px;font-size:12px;font-weight:700;color:#475569}.notice{padding:10px;color:#475569;font-size:13px}.status{position:absolute;right:0;top:calc(100% + 344px);width:260px;padding:7px;border-radius:7px;background:#172033;color:#fff;font-size:12px}`;
   const wrap = document.createElement('div'); wrap.className = 'wrap'; const button = document.createElement('button'); button.className = 'trigger'; button.type = 'button'; button.title = 'Form Filler'; button.setAttribute('aria-label', 'Form Filler menu'); button.setAttribute('aria-expanded', 'false'); button.textContent = '✦'; const menu = document.createElement('div'); menu.className = 'menu'; menu.hidden = true; menu.setAttribute('role', 'menu'); const status = document.createElement('div'); status.className = 'status'; status.hidden = true; wrap.append(button, menu, status); shadow.append(style, wrap); document.documentElement.append(host);
-  const controller = { form, host, button, menu, status, matches: [], dragged: false };
+  const controller: FormController = { form, host, button, menu, status, matches: [] };
   button.addEventListener('click', () => { if (button.dataset.dragged) { delete button.dataset.dragged; return; } if (menu.hidden) { menu.hidden = false; button.setAttribute('aria-expanded', 'true'); void refreshMatches(controller); } else close(controller); }); enableDragging(controller); shadow.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') { close(controller); button.focus(); } });
   position(controller); renderMenu(controller); return controller;
 }

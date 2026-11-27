@@ -106,7 +106,10 @@ describe('content script filling provenance', () => {
     });
     vi.stubGlobal('addEventListener', vi.fn());
     vi.stubGlobal('MutationObserver', class { observe() {} });
-    vi.stubGlobal('chrome', { runtime: { sendMessage, onMessage: { addListener: vi.fn() } } });
+    vi.stubGlobal('chrome', {
+      runtime: { sendMessage, onMessage: { addListener: vi.fn() } },
+      storage: { local: { get: async () => ({}) } },
+    });
     await import('../src/content');
     await vi.waitFor(() => expect(listeners.has('input')).toBe(true));
   });
