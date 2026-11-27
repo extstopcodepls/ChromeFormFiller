@@ -235,7 +235,34 @@ function renderMenu(controller: FormController): void {
   if (!controller.filling && !isUnchangedFill(controller)) { const save = document.createElement('button'); save.className = 'menu-item action'; save.type = 'button'; save.textContent = 'Save current filling'; save.addEventListener('click', () => void saveCurrent(controller)); controller.menu.append(save); }
   const manage = document.createElement('button'); manage.className = 'menu-item action'; manage.type = 'button'; manage.textContent = 'Manage fillings for this form'; manage.addEventListener('click', () => void openLibrary()); controller.menu.append(manage);
 }
-function previewFill(controller: FormController, match: MatchSummary): void { controller.menu.replaceChildren(); const heading = document.createElement('div'); heading.className = 'menu-heading'; heading.textContent = `Preview: ${match.name}`; controller.menu.append(heading); const current = new Map(snapshot(controller.form).fields.map((field) => [field.descriptor.key, currentSummary(field)])); for (const field of match.preview) { const row = document.createElement('div'); row.className = 'notice'; const changed = current.get(field.key); row.textContent = `${field.label}: ${field.value}${changed && changed !== field.value ? ` (replaces ${changed})` : ''}`; controller.menu.append(row); } const fillButton = document.createElement('button'); fillButton.className = 'menu-item action'; fillButton.type = 'button'; fillButton.textContent = 'Fill these values'; fillButton.addEventListener('click', () => void fill(controller, match.id)); const cancel = document.createElement('button'); cancel.className = 'menu-item action'; cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.addEventListener('click', () => renderMenu(controller)); controller.menu.append(fillButton, cancel); }
+function previewFill(controller: FormController, match: MatchSummary): void {
+  const heading = document.createElement('div');
+  heading.className = 'menu-heading';
+  heading.textContent = `Preview: ${match.name}`;
+
+  const fillButton = document.createElement('button');
+  fillButton.className = 'menu-item action';
+  fillButton.type = 'button';
+  fillButton.textContent = 'Fill these values';
+  fillButton.addEventListener('click', () => void fill(controller, match.id));
+
+  const cancel = document.createElement('button');
+  cancel.className = 'menu-item action';
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => renderMenu(controller));
+  controller.menu.replaceChildren(heading, fillButton, cancel);
+
+  const current = new Map(snapshot(controller.form).fields.map((field) => [field.descriptor.key, currentSummary(field)]));
+  for (const field of match.preview) {
+    const row = document.createElement('div');
+    row.className = 'notice';
+    const changed = current.get(field.key);
+    row.textContent = `${field.label}: ${field.value}${changed && changed !== field.value ? ` (replaces ${changed})` : ''}`;
+    controller.menu.append(row);
+  }
+  controller.menu.scrollTop = 0;
+}
 function closeSubmissionPrompt(host: HTMLDivElement): void { host.remove(); pendingPromptShown = false; }
 function createSubmissionPrompt(draftId: string, form: FormIdentity): void {
   if (pendingPromptShown || shownSubmissionDrafts.has(draftId)) return;

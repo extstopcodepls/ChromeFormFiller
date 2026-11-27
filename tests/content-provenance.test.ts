@@ -9,6 +9,7 @@ class Element {
   innerHTML = '';
   hidden = false;
   className = '';
+  scrollTop = 0;
   id = '';
   name = '';
   tagName = 'INPUT';
@@ -89,7 +90,7 @@ describe('content script filling provenance', () => {
     };
     sendMessage = vi.fn((message, callback) => {
       if (message.type === 'GET_SITE_STATUS') callback({ ok: true, status: { enabled: true, unlocked: true } });
-      else if (message.type === 'LIST_MATCHES') callback({ ok: true, matches: [{ id: 'saved', name: 'Saved test', fieldCount: 1, preview: [] }] });
+      else if (message.type === 'LIST_MATCHES') callback({ ok: true, matches: [{ id: 'saved', name: 'Saved test', fieldCount: 1, preview: [{ key: 'field-0', label: 'Company', value: 'Saved company' }] }] });
       else if (message.type === 'START_FILL') { replay(); callback(fillResponse); }
       else if (message.type === 'SUBMISSION_OBSERVED') callback({ ok: true, draftId: `draft-${++draftNumber}` });
       else callback({ ok: true });
@@ -115,6 +116,25 @@ describe('content script filling provenance', () => {
   });
 
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('opens the floating filling preview at the top with actions above field descriptions', async () => {
+    const control = root.children[0].all();
+    control.find((node) => node.className === 'trigger')!.listeners.get('click')!();
+    const menu = control.find((node) => node.className === 'menu')!;
+    await vi.waitFor(() => expect(menu.children.some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
+
+    menu.scrollTop = 200;
+    menu.children.find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
+
+    expect(menu.children.map((node) => node.textContent)).toEqual([
+      'Preview: Saved test',
+      'Fill these values',
+      'Cancel',
+      'Company: Saved company (replaces (empty))',
+    ]);
+    expect(menu.scrollTop).toBe(0);
+    expect(messages('START_FILL')).toHaveLength(0);
+  });
 
   it('offers review and save for a manual submission on the current page', async () => {
     text.value = 'Manual company'; edit(text); submit();
