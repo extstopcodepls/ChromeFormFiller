@@ -22,7 +22,7 @@ const controllers = new Map<HTMLFormElement, FormController>();
 const delaySubmission = createSubmissionGate();
 
 interface ControlPosition { left: number; top: number; }
-interface FormController { form: HTMLFormElement; host: HTMLDivElement; button: HTMLButtonElement; menu: HTMLDivElement; status: HTMLDivElement; matches: MatchSummary[]; savedPosition?: ControlPosition; draftId?: string; filledState?: string; filling?: boolean; fillFinished?: Promise<void>; editedDuringFill?: boolean; }
+interface FormController { form: HTMLFormElement; host: HTMLDivElement; button: HTMLButtonElement; menu: HTMLDivElement; status: HTMLDivElement; statusTimer?: number; matches: MatchSummary[]; savedPosition?: ControlPosition; draftId?: string; filledState?: string; filling?: boolean; fillFinished?: Promise<void>; editedDuringFill?: boolean; }
 
 function newRequestId(): string { return crypto.randomUUID(); }
 function sendMessage<T>(message: unknown): Promise<T> { return new Promise((resolve) => { chrome.runtime.sendMessage(message, (response: T) => { if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message ?? 'Extension unavailable' } as T); else resolve(response); }); }); }
@@ -225,10 +225,18 @@ function enableDragging(controller: FormController): void {
 }
 function close(controller: FormController): void { controller.menu.hidden = true; controller.button.setAttribute('aria-expanded', 'false'); }
 function debugLog(event: string, details: Record<string, unknown> = {}): void { if (!debugEnabled) return; const safe = Object.fromEntries(Object.entries(details).map(([key, value]) => [key, typeof value === 'string' && /(?:[A-Za-z]:\\|\\\\)/.test(value) ? 'The browser reported an error containing a local path.' : value])); console.info('[Form Filler]', event, safe); }
+function dismissStatus(controller: FormController): void {
+  window.clearTimeout(controller.statusTimer);
+  controller.statusTimer = undefined;
+  controller.status.hidden = true;
+}
 function setStatus(controller: FormController, text: string): void {
+  dismissStatus(controller);
+  if (!text) return;
   controller.status.replaceChildren(document.createTextNode(text));
-  controller.status.hidden = !text;
+  controller.status.hidden = false;
   positionStatus(controller);
+  controller.statusTimer = window.setTimeout(() => dismissStatus(controller), 3000);
 }
 function showFillResult(controller: FormController, fillResult: FillResult): void {
   const failed = fillResult.fields.filter((field) => !['filled', 'unchanged'].includes(field.status));
@@ -385,7 +393,16 @@ function buildController(form: HTMLFormElement): FormController {
 `;
   const wrap = document.createElement('div'); wrap.className = 'wrap'; const button = document.createElement('button'); button.className = 'trigger'; button.type = 'button'; button.title = 'Form Filler'; button.setAttribute('aria-label', 'Form Filler menu'); button.setAttribute('aria-expanded', 'false'); button.textContent = '✦'; const menu = document.createElement('div'); menu.className = 'menu'; menu.hidden = true; menu.setAttribute('role', 'menu'); const status = document.createElement('div'); status.className = 'status'; status.hidden = true; wrap.append(button, menu, status); shadow.append(style, wrap); document.documentElement.append(host);
   const controller: FormController = { form, host, button, menu, status, matches: [] };
-  button.addEventListener('click', () => { if (button.dataset.dragged) { delete button.dataset.dragged; return; } if (menu.hidden) { menu.hidden = false; button.setAttribute('aria-expanded', 'true'); void refreshMatches(controller); } else close(controller); }); enableDragging(controller); shadow.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') { close(controller); button.focus(); } });
+  button.addEventListener('click', () => {
+    if (button.dataset.dragged) { delete button.dataset.dragged; return; }
+    dismissStatus(controller);
+    if (menu.hidden) {
+      menu.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      void refreshMatches(controller);
+    } else close(controller);
+  });
+  enableDragging(controller); shadow.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') { close(controller); button.focus(); } });
   position(controller); renderMenu(controller); return controller;
 }
 function discover(): void { for (const form of Array.from(document.forms)) if (!controllers.has(form)) controllers.set(form, buildController(form)); for (const [form, controller] of controllers) if (!document.contains(form)) { controller.host.remove(); controllers.delete(form); } for (const controller of controllers.values()) position(controller); }

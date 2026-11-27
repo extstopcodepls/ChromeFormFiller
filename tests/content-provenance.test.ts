@@ -152,6 +152,29 @@ describe('content script filling provenance', () => {
     expect(status.style).toMatchObject({ width: '260px', left: '-132px', top: 'auto', bottom: '38px' });
   });
 
+  it('dismisses fill status after three seconds or immediately when the control is clicked', async () => {
+    const timers = vi.mocked(window.setTimeout);
+    timers.mockReturnValueOnce(1).mockReturnValueOnce(2);
+    await fill();
+    const status = find('Filling verified.')!.parent!;
+    expect(status.hidden).toBe(false);
+    expect(window.clearTimeout).toHaveBeenCalledWith(1);
+    const [expire, delay] = timers.mock.lastCall!;
+    expect(delay).toBe(3000);
+    if (typeof expire !== 'function') throw new Error('Expected a status timer callback');
+    expire();
+    expect(status.hidden).toBe(true);
+
+    timers.mockReturnValueOnce(3).mockReturnValueOnce(4);
+    await fill();
+    expect(status.hidden).toBe(false);
+    const control = root.children[0].all();
+    control.find((node) => node.className === 'trigger')!.listeners.get('click')!();
+    expect(status.hidden).toBe(true);
+    expect(window.clearTimeout).toHaveBeenCalledWith(4);
+    expect(control.find((node) => node.className === 'menu')!.hidden).toBe(false);
+  });
+
   it('offers review and save for a manual submission on the current page', async () => {
     text.value = 'Manual company'; edit(text); submit();
     await vi.waitFor(() => expect(find('Review and save')).toBeDefined());
