@@ -17,7 +17,7 @@ class Element {
   replaceChildren(...children: Element[]) { this.children = children; }
   setAttribute() {}
   getAttribute() { return null; }
-  getBoundingClientRect() { return { left: 452, top: 16 }; }
+  getBoundingClientRect() { return { left: 452, right: 484, top: 16, bottom: 46 }; }
   setPointerCapture() {}
   addEventListener(event: string, listener: (event?: unknown) => void) { this.listeners.set(event, listener); }
   attachShadow() { const shadow = new Element(); this.children.push(shadow); return shadow; }
@@ -40,6 +40,8 @@ describe('content script vault initialization', () => {
       else callback({ ok: true });
     });
     vi.stubGlobal('window', { setTimeout: vi.fn(), clearTimeout: vi.fn() });
+    vi.stubGlobal('innerWidth', 500);
+    vi.stubGlobal('innerHeight', 400);
     vi.stubGlobal('location', { origin: 'https://example.test' });
     vi.stubGlobal('document', { forms: [], documentElement: {}, addEventListener: vi.fn() });
     vi.stubGlobal('addEventListener', vi.fn());

@@ -19,6 +19,7 @@ class Element {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
   setAttribute() {}
   getAttribute() { return null; }
+  getBoundingClientRect() { return { left: 452, right: 484, top: 16, bottom: 46 }; }
   addEventListener(event: string, listener: (event?: unknown) => void) { this.listeners.set(event, listener); }
   attachShadow() { const shadow = new Element(); this.append(shadow); return shadow; }
   all(): Element[] { return [this, ...this.children.flatMap((child) => child.all())]; }
@@ -96,6 +97,8 @@ describe('content script filling provenance', () => {
       else callback({ ok: true });
     });
     vi.stubGlobal('window', { setTimeout: vi.fn(), clearTimeout: vi.fn() });
+    vi.stubGlobal('innerWidth', 500);
+    vi.stubGlobal('innerHeight', 400);
     vi.stubGlobal('location', { origin: 'https://example.test', href: 'https://example.test/form' });
     vi.stubGlobal('HTMLFormElement', Form); vi.stubGlobal('HTMLInputElement', Input);
     vi.stubGlobal('HTMLTextAreaElement', Textarea); vi.stubGlobal('HTMLSelectElement', Select);
@@ -105,7 +108,7 @@ describe('content script filling provenance', () => {
       createElement: () => new Element(), createTextNode: (value: string) => Object.assign(new Element(), { textContent: value }),
       querySelectorAll: () => controls,
     });
-    vi.stubGlobal('addEventListener', vi.fn());
+    vi.stubGlobal('addEventListener', (type: string, listener: (event: unknown) => void) => listeners.set(type, listener));
     vi.stubGlobal('MutationObserver', class { observe() {} });
     vi.stubGlobal('chrome', {
       runtime: { sendMessage, onMessage: { addListener: vi.fn() } },
@@ -134,6 +137,19 @@ describe('content script filling provenance', () => {
     ]);
     expect(menu.scrollTop).toBe(0);
     expect(messages('START_FILL')).toHaveLength(0);
+  });
+
+  it('keeps fill status beside the control or above it when space is limited', async () => {
+    await fill();
+    const status = find('Filling verified.')!.parent!;
+    expect(status.hidden).toBe(false);
+    expect(status.style).toMatchObject({ width: '260px', left: '-268px', top: '0px' });
+
+    const host = root.children[0];
+    host.getBoundingClientRect = () => ({ left: 140, right: 172, top: 354, bottom: 384 });
+    vi.stubGlobal('innerWidth', 320);
+    listeners.get('resize')!(new Event('resize'));
+    expect(status.style).toMatchObject({ width: '260px', left: '-132px', top: 'auto', bottom: '38px' });
   });
 
   it('offers review and save for a manual submission on the current page', async () => {

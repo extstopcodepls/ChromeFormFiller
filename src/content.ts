@@ -152,6 +152,28 @@ function clampPosition(host: HTMLDivElement, { left, top }: ControlPosition): Co
     top: Math.round(Math.max(0, Math.min(innerHeight - host.offsetHeight, top))),
   };
 }
+function positionStatus({ host, status }: FormController): void {
+  if (status.hidden) return;
+  const { left, right, top, bottom } = host.getBoundingClientRect();
+  const gap = 8;
+  const width = Math.min(260, Math.max(0, innerWidth - 2 * gap));
+  const leftSpace = left - 2 * gap;
+  const rightSpace = innerWidth - right - 2 * gap;
+  const fitsBeside = Math.max(leftSpace, rightSpace) >= width;
+  const x = fitsBeside
+    ? (leftSpace >= width ? left - gap - width : right + gap)
+    : Math.max(gap, Math.min(right - width, innerWidth - width - gap));
+
+  const verticalOffset = fitsBeside ? 0 : bottom - top + gap;
+  const below = innerHeight - top - verticalOffset - gap;
+  const above = bottom - verticalOffset - gap;
+  const placeBelow = below >= above;
+  status.style.width = `${width}px`;
+  status.style.left = `${x - left}px`;
+  status.style.top = placeBelow ? `${verticalOffset}px` : 'auto';
+  status.style.bottom = placeBelow ? 'auto' : `${verticalOffset}px`;
+  status.style.maxHeight = `${Math.max(0, placeBelow ? below : above)}px`;
+}
 function position(controller: FormController): void {
   controller.host.style.display = 'block';
   if (controller.savedPosition) {
@@ -159,12 +181,13 @@ function position(controller: FormController): void {
     controller.host.style.left = `${left}px`;
     controller.host.style.top = `${top}px`;
     controller.host.style.right = 'auto';
-    return;
+  } else {
+    const index = Array.from(controllers.values()).indexOf(controller);
+    controller.host.style.left = 'auto';
+    controller.host.style.right = '16px';
+    controller.host.style.top = `${16 + Math.max(0, index) * 40}px`;
   }
-  const index = Array.from(controllers.values()).indexOf(controller);
-  controller.host.style.left = 'auto';
-  controller.host.style.right = '16px';
-  controller.host.style.top = `${16 + Math.max(0, index) * 40}px`;
+  positionStatus(controller);
 }
 function enableDragging(controller: FormController): void {
   const key = controlPositionKey(controller.form);
@@ -202,18 +225,21 @@ function enableDragging(controller: FormController): void {
 }
 function close(controller: FormController): void { controller.menu.hidden = true; controller.button.setAttribute('aria-expanded', 'false'); }
 function debugLog(event: string, details: Record<string, unknown> = {}): void { if (!debugEnabled) return; const safe = Object.fromEntries(Object.entries(details).map(([key, value]) => [key, typeof value === 'string' && /(?:[A-Za-z]:\\|\\\\)/.test(value) ? 'The browser reported an error containing a local path.' : value])); console.info('[Form Filler]', event, safe); }
-function setStatus(controller: FormController, text: string): void { controller.status.replaceChildren(document.createTextNode(text)); controller.status.hidden = !text; }
+function setStatus(controller: FormController, text: string): void {
+  controller.status.replaceChildren(document.createTextNode(text));
+  controller.status.hidden = !text;
+  positionStatus(controller);
+}
 function showFillResult(controller: FormController, fillResult: FillResult): void {
   const failed = fillResult.fields.filter((field) => !['filled', 'unchanged'].includes(field.status));
   const summary = failed.length ? `Completed with ${failed.length} manual/failed field${failed.length === 1 ? '' : 's'}.` : 'Filling verified.';
-  controller.status.replaceChildren(document.createTextNode(summary));
+  setStatus(controller, summary);
   if (failed.length) {
     const details = document.createElement('details'); const heading = document.createElement('summary'); heading.textContent = 'Field details'; details.append(heading);
     const list = document.createElement('ul');
     for (const field of failed) { const item = document.createElement('li'); item.textContent = `${field.fieldName}: ${field.status}${field.message ? ` — ${field.message}` : ''}`; list.append(item); }
     details.append(list); controller.status.append(details);
   }
-  controller.status.hidden = false;
 }
 function formatDate(timestamp?: number): string { return timestamp ? new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'never used'; }
 function currentSummary(field: CapturedField): string { const value = field.value; if (value.tag === 'file') return value.files.map((file) => file.name).join(', ') || '(empty file selection)'; if (value.tag === 'options') return value.values.join(', ') || '(empty selection)'; if (value.tag === 'boolean') return String(value.value); if (value.tag === 'radio') return value.value ?? '(none selected)'; return value.value || '(empty)'; }
@@ -331,7 +357,32 @@ async function saveCurrent(controller: FormController): Promise<void> { close(co
 async function openLibrary(): Promise<void> { await request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId() }); }
 function buildController(form: HTMLFormElement): FormController {
   const host = document.createElement('div'); host.className = 'form-filler-host'; host.style.position = 'fixed'; host.style.zIndex = '2147483646'; host.style.pointerEvents = 'auto'; const shadow = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style'); style.textContent = `:host{all:initial;font-family:system-ui,sans-serif;color:#172033}.wrap{position:relative}.trigger{width:32px;height:30px;border:1px solid #c7d2fe;border-radius:7px;background:#fff;color:#3730a3;box-shadow:0 2px 8px #0002;cursor:grab;font-size:16px;opacity:.4;transition:opacity .15s ease;touch-action:none}.trigger:active{cursor:grabbing}.trigger:hover,.trigger:focus-visible,.trigger[aria-expanded=true]{opacity:1}.trigger:focus-visible,.menu-item:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}.menu{position:absolute;right:0;top:36px;width:260px;max-height:340px;overflow:auto;padding:6px;border:1px solid #dbe1ea;border-radius:10px;background:#fff;box-shadow:0 8px 30px #0003;z-index:2147483647}.menu-item{display:flex;width:100%;align-items:flex-start;gap:8px;flex-direction:column;border:0;border-radius:7px;padding:9px;background:#fff;text-align:left;cursor:pointer}.menu-item:hover{background:#eef2ff}.menu-item small{color:#64748b}.action{border-top:1px solid #eef2f7;border-radius:0;color:#3730a3}.menu-heading{padding:6px 9px;font-size:12px;font-weight:700;color:#475569}.notice{padding:10px;color:#475569;font-size:13px}.status{position:absolute;right:0;top:calc(100% + 344px);width:260px;padding:7px;border-radius:7px;background:#172033;color:#fff;font-size:12px}`;
+  const style = document.createElement('style'); style.textContent = `:host{all:initial;font-family:system-ui,sans-serif;color:#172033}.wrap{position:relative}.trigger{width:32px;height:30px;border:1px solid #c7d2fe;border-radius:7px;background:#fff;color:#3730a3;box-shadow:0 2px 8px #0002;cursor:grab;font-size:16px;opacity:.4;transition:opacity .15s ease;touch-action:none}.trigger:active{cursor:grabbing}.trigger:hover,.trigger:focus-visible,.trigger[aria-expanded=true]{opacity:1}.trigger:focus-visible,.menu-item:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}.menu{position:absolute;right:0;top:36px;width:260px;max-height:340px;overflow:auto;padding:6px;border:1px solid #dbe1ea;border-radius:10px;background:#fff;box-shadow:0 8px 30px #0003;z-index:2147483647}.menu-item{display:flex;width:100%;align-items:flex-start;gap:8px;flex-direction:column;border:0;border-radius:7px;padding:9px;background:#fff;text-align:left;cursor:pointer}.menu-item:hover{background:#eef2ff}.menu-item small{color:#64748b}.action{border-top:1px solid #eef2f7;border-radius:0;color:#3730a3}.menu-heading{padding:6px 9px;font-size:12px;font-weight:700;color:#475569}.notice{padding:10px;color:#475569;font-size:13px}
+.status {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  background: #eef2ff;
+  color: #3730a3;
+  box-shadow: 0 4px 14px #312e8126;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.status details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #c7d2fe;
+  font-size: 12px;
+  font-weight: 400;
+}
+.status summary { cursor: pointer; }
+.status ul { margin: 6px 0 0; padding-inline-start: 18px; }
+`;
   const wrap = document.createElement('div'); wrap.className = 'wrap'; const button = document.createElement('button'); button.className = 'trigger'; button.type = 'button'; button.title = 'Form Filler'; button.setAttribute('aria-label', 'Form Filler menu'); button.setAttribute('aria-expanded', 'false'); button.textContent = '✦'; const menu = document.createElement('div'); menu.className = 'menu'; menu.hidden = true; menu.setAttribute('role', 'menu'); const status = document.createElement('div'); status.className = 'status'; status.hidden = true; wrap.append(button, menu, status); shadow.append(style, wrap); document.documentElement.append(host);
   const controller: FormController = { form, host, button, menu, status, matches: [] };
   button.addEventListener('click', () => { if (button.dataset.dragged) { delete button.dataset.dragged; return; } if (menu.hidden) { menu.hidden = false; button.setAttribute('aria-expanded', 'true'); void refreshMatches(controller); } else close(controller); }); enableDragging(controller); shadow.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') { close(controller); button.focus(); } });
