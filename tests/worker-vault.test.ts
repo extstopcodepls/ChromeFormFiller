@@ -55,6 +55,7 @@ describe('worker vault state', () => {
         onStartup: { addListener: (listener: () => void) => { startup = listener; } }, onInstalled: event(),
       },
       tabs: { query: vi.fn(async () => [{ id: 1 }]), sendMessage: sendToTab, onRemoved: event() },
+      action: { setBadgeText: vi.fn(async () => undefined), setBadgeBackgroundColor: vi.fn(async () => undefined) },
       permissions: { contains: vi.fn(async () => true), onAdded: event(), onRemoved: event() },
       scripting: { getRegisteredContentScripts: getScripts, registerContentScripts: registerScripts, executeScript: vi.fn(async () => undefined) },
       debugger: { onDetach: event() },
@@ -67,6 +68,27 @@ describe('worker vault state', () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   const unlockMessage: Message = { type: 'UNLOCK_VAULT', requestId: 'unlock', passphrase: 'correct passphrase' };
+
+  it('keeps drafts reviewable with prompts off and uses the saved duration when enabled', async () => {
+    const origin = 'https://example.test';
+    const sender = { tab: { id: 1, url: origin } } as chrome.runtime.MessageSender;
+    local.config = { enabledOrigins: [origin] };
+    await dispatch(unlockMessage);
+    const form = { origin, pathname: '/', formId: '', formName: '', actionOrigin: origin, actionPath: '/', method: 'post', formIndex: 0, fingerprint: 'form' };
+    const submission: Message = { type: 'SUBMISSION_OBSERVED', requestId: 'submit', form: { form, fields: [], capturedAt: Date.now(), revision: 1, completeness: 'complete' } };
+    const pending = { type: 'GET_PENDING_SUBMISSION', requestId: 'pending', origin } as const;
+
+    const captured = await dispatch(submission, sender);
+    expect(captured).toMatchObject({ ok: true, draftId: expect.any(String), submissionPromptSeconds: undefined });
+    expect(await dispatch(pending, sender)).toEqual({ ok: true, requestId: 'pending' });
+    expect(await dispatch({ type: 'LIST_LIBRARY', requestId: 'library' })).toMatchObject({ ok: true, drafts: [{ form }] });
+
+    local.submissionPrompt = { enabled: true };
+    expect(await dispatch(pending, sender)).toMatchObject({ draftId: expect.any(String), pendingForm: form, submissionPromptSeconds: 3 });
+    const { setSubmissionPromptSettings } = await import('../src/storage');
+    await setSubmissionPromptSettings({ enabled: true, seconds: 7 });
+    expect(await dispatch(submission, sender)).toMatchObject({ ok: true, submissionPromptSeconds: 7 });
+  });
 
   it('keeps the first unlock when a status request overlaps its session write', async () => {
     const gate = deferred();

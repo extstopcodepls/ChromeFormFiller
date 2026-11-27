@@ -4,8 +4,30 @@ import type { PendingDraft, SavedFilling } from './types';
 export interface Config { enabledOrigins: string[]; ignoredForms: string[]; debug: boolean; }
 const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: false };
 const VAULT_LOCK_MINUTES_KEY = 'vaultLockMinutes';
+const SUBMISSION_PROMPT_KEY = 'submissionPrompt';
 export const MINUTE_MS = 60_000;
 export const DEFAULT_VAULT_LOCK_MINUTES = 8 * 60;
+export const DEFAULT_SUBMISSION_PROMPT_SECONDS = 3;
+export const MAX_SUBMISSION_PROMPT_SECONDS = Math.floor(2_147_483_647 / 1000);
+
+interface SubmissionPromptSettings { enabled: boolean; seconds: number; }
+
+function isSubmissionPromptSeconds(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SUBMISSION_PROMPT_SECONDS;
+}
+
+export async function getSubmissionPromptSettings(): Promise<SubmissionPromptSettings> {
+  const stored = await getLocal<Partial<SubmissionPromptSettings>>(SUBMISSION_PROMPT_KEY);
+  return {
+    enabled: stored?.enabled === true,
+    seconds: isSubmissionPromptSeconds(stored?.seconds) ? stored.seconds : DEFAULT_SUBMISSION_PROMPT_SECONDS,
+  };
+}
+
+export async function setSubmissionPromptSettings(settings: SubmissionPromptSettings): Promise<void> {
+  if (!isSubmissionPromptSeconds(settings.seconds)) throw new Error('Enter a valid duration in whole seconds (at least 1).');
+  await setLocal({ [SUBMISSION_PROMPT_KEY]: settings });
+}
 
 export function isVaultLockMinutes(value: unknown): value is number {
   return typeof value === 'number' && value >= 1 && Number.isSafeInteger(value) && Number.isSafeInteger(Date.now() + value * MINUTE_MS);

@@ -1,7 +1,7 @@
 import './ui.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
-import { getVaultLockMinutes } from './storage';
+import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getSubmissionPromptSettings, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setSubmissionPromptSettings } from './storage';
 import type { CapturedField, FieldValue, PendingDraft, SavedFilling } from './types';
 import { createUnlockForm } from './unlock-form';
 
@@ -17,6 +17,51 @@ function waitInput(value: number | undefined = 0, perField = false): { node: HTM
   label.append(input, el('small', undefined, perField ? 'Leave blank to use the filling default.' : 'Applied after each included field is set and verified.')); return { node: label, read: () => { if (perField && input.value.trim() === '') return null; const parsed = Number(input.value); return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_WAIT_AFTER_FILL_MS ? parsed : 0; } };
 }
 function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), settings, renderDraft(), renderLibrary()); app.append(page); }
+function createSubmissionPromptForm(): HTMLFormElement {
+  const form = el('form', 'stack');
+  const showPrompt = el('input');
+  showPrompt.type = 'checkbox';
+  const toggle = el('label', 'check-row');
+  toggle.append(showPrompt, document.createTextNode('Show save prompt after submitting a form'));
+
+  const seconds = el('input');
+  seconds.type = 'number';
+  seconds.min = '1';
+  seconds.max = String(MAX_SUBMISSION_PROMPT_SECONDS);
+  seconds.step = '1';
+  seconds.required = true;
+  const duration = el('label', 'editor-field', 'Dismiss prompt after (seconds)');
+  duration.append(seconds, el('small', undefined, `Default duration is ${DEFAULT_SUBMISSION_PROMPT_SECONDS} seconds.`));
+
+  const save = el('button', 'button', 'Save prompt settings');
+  save.type = 'submit';
+  const actions = el('div', 'row');
+  actions.append(duration, save);
+  const feedback = el('div', 'small');
+  feedback.setAttribute('role', 'status');
+  form.append(toggle, actions, feedback);
+
+  showPrompt.disabled = seconds.disabled = save.disabled = true;
+  void getSubmissionPromptSettings().then((settings) => {
+    showPrompt.checked = settings.enabled;
+    seconds.value = String(settings.seconds);
+    showPrompt.disabled = seconds.disabled = save.disabled = false;
+  }).catch(() => { feedback.textContent = 'Could not load the save prompt settings.'; });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    showPrompt.disabled = seconds.disabled = save.disabled = true;
+    feedback.textContent = '';
+    try {
+      await setSubmissionPromptSettings({ enabled: showPrompt.checked, seconds: seconds.valueAsNumber });
+      feedback.textContent = 'Save prompt settings saved.';
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : 'Could not save the prompt settings.';
+    } finally {
+      showPrompt.disabled = seconds.disabled = save.disabled = false;
+    }
+  });
+  return form;
+}
 function createSettings(): HTMLElement {
   const card = el('section', 'card');
   const form = el('form', 'row');
@@ -37,7 +82,7 @@ function createSettings(): HTMLElement {
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
   form.append(label, save);
-  card.append(el('h2', undefined, 'Settings'), form, help, feedback);
+  card.append(el('h2', undefined, 'Settings'), form, help, feedback, createSubmissionPromptForm());
   void getVaultLockMinutes().then((value) => {
     minutes.value = String(value);
     minutes.disabled = save.disabled = false;

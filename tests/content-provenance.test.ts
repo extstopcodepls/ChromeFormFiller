@@ -59,6 +59,7 @@ describe('content script filling provenance', () => {
   let replay: () => void;
   let fillResponse: Record<string, unknown>;
   let draftNumber: number;
+  let submissionPromptSeconds: number | undefined;
 
   const find = (label: string) => root.all().find((node) => node.textContent === label);
   const click = (label: string) => { const button = find(label); expect(button, label).toBeDefined(); button!.listeners.get('click')!(); };
@@ -82,7 +83,7 @@ describe('content script filling provenance', () => {
     file = new Input(form, 'attachment'); file.type = 'file'; select = new Select(form, 'category');
     notes = new Textarea(form, 'notes'); radio = new Input(form, 'choice'); radio.type = 'radio'; radio.value = 'yes';
     controls = [text, checkbox, file, select, notes, radio, new Input(otherForm, 'other')];
-    listeners = new Map(); draftNumber = 0;
+    listeners = new Map(); draftNumber = 0; submissionPromptSeconds = 3;
     fillResponse = { ok: true, fill: { status: 'completed', fields: [{ key: 'field-0', fieldName: 'Company', status: 'filled' }] } };
     replay = () => {
       text.value = 'Saved company'; checkbox.checked = true;
@@ -93,7 +94,7 @@ describe('content script filling provenance', () => {
       if (message.type === 'GET_SITE_STATUS') callback({ ok: true, status: { enabled: true, unlocked: true } });
       else if (message.type === 'LIST_MATCHES') callback({ ok: true, matches: [{ id: 'saved', name: 'Saved test', fieldCount: 1, preview: [{ key: 'field-0', label: 'Company', value: 'Saved company' }] }] });
       else if (message.type === 'START_FILL') { replay(); callback(fillResponse); }
-      else if (message.type === 'SUBMISSION_OBSERVED') callback({ ok: true, draftId: `draft-${++draftNumber}` });
+      else if (message.type === 'SUBMISSION_OBSERVED') callback({ ok: true, draftId: `draft-${++draftNumber}`, submissionPromptSeconds });
       else callback({ ok: true });
     });
     vi.stubGlobal('window', { setTimeout: vi.fn(), clearTimeout: vi.fn() });
@@ -181,6 +182,25 @@ describe('content script filling provenance', () => {
     expect(messages('SUBMISSION_OBSERVED')[0][0].form.fields[0].value.value).toBe('Manual company');
     click('Review and save');
     expect(messages('OPEN_LIBRARY')[0][0].draftId).toBe('draft-1');
+  });
+
+  it('captures a submitted form without opening the prompt when disabled', async () => {
+    submissionPromptSeconds = undefined;
+    submit();
+    await Promise.resolve();
+    expect(messages('SUBMISSION_OBSERVED')).toHaveLength(1);
+    expect(find('Review and save')).toBeUndefined();
+  });
+
+  it('dismisses the submission prompt after the configured duration', async () => {
+    submissionPromptSeconds = 7;
+    submit();
+    await vi.waitFor(() => expect(find('Review and save')).toBeDefined());
+    const [dismiss, delay] = vi.mocked(window.setTimeout).mock.lastCall!;
+    expect(delay).toBe(7000);
+    if (typeof dismiss !== 'function') throw new Error('Expected a prompt timer callback');
+    dismiss();
+    expect(find('Review and save')).toBeUndefined();
   });
 
   it('does not capture, delay submission, or offer saving for unchanged replay values', async () => {

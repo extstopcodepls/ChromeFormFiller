@@ -1,5 +1,6 @@
 import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldValue, FillResult, FormIdentity, FormSnapshot, MatchSummary } from './types';
 import { createSubmissionGate } from './submission';
+import type { Response } from './messages';
 
 declare global { interface Window { __formFillerLoaded?: boolean; } }
 
@@ -298,8 +299,8 @@ function previewFill(controller: FormController, match: MatchSummary): void {
   controller.menu.scrollTop = 0;
 }
 function closeSubmissionPrompt(host: HTMLDivElement): void { host.remove(); pendingPromptShown = false; }
-function createSubmissionPrompt(draftId: string, form: FormIdentity): void {
-  if (pendingPromptShown || shownSubmissionDrafts.has(draftId)) return;
+function createSubmissionPrompt(draftId: string, form: FormIdentity, seconds: number): void {
+  if (!vaultUnlocked || pendingPromptShown || shownSubmissionDrafts.has(draftId)) return;
   pendingPromptShown = true;
   shownSubmissionDrafts.add(draftId);
   const host = document.createElement('div'); host.className = 'form-filler-submission-prompt'; host.style.position = 'fixed'; host.style.top = '16px'; host.style.right = '16px'; host.style.zIndex = '2147483647'; host.style.pointerEvents = 'auto';
@@ -310,13 +311,14 @@ function createSubmissionPrompt(draftId: string, form: FormIdentity): void {
   const review = document.createElement('button'); review.className = 'action'; review.type = 'button'; review.textContent = 'Review and save'; review.addEventListener('click', () => { finish(); void request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId(), draftId }); });
   const dismiss = document.createElement('button'); dismiss.className = 'action secondary'; dismiss.type = 'button'; dismiss.textContent = 'Dismiss'; dismiss.addEventListener('click', () => { finish(); void request<any>({ type: 'DISMISS_DRAFT', requestId: newRequestId(), id: draftId }); });
   const never = document.createElement('button'); never.className = 'action secondary'; never.type = 'button'; never.textContent = 'Never offer for this form'; never.addEventListener('click', () => { finish(); void request<any>({ type: 'IGNORE_FORM', requestId: newRequestId(), form }).then(() => request<any>({ type: 'DISMISS_DRAFT', requestId: newRequestId(), id: draftId })); });
-  const timer = window.setTimeout(finish, 10_000);
+  const timer = window.setTimeout(finish, seconds * 1000);
   actions.append(review, dismiss, never); card.append(heading, notice, actions); shadow.append(style, card); document.documentElement.append(host);
 }
 async function showPendingSubmissionPrompt(attempt = 0): Promise<void> {
   if (!vaultUnlocked || pendingPromptShown) return;
-  const response = await request<any>({ type: 'GET_PENDING_SUBMISSION', requestId: newRequestId(), origin: location.origin });
-  if (response.ok && response.draftId && response.pendingForm) createSubmissionPrompt(response.draftId, response.pendingForm);
+  const response = await request<Response>({ type: 'GET_PENDING_SUBMISSION', requestId: newRequestId(), origin: location.origin });
+  if (!response.ok || response.submissionPromptSeconds === undefined) return;
+  if (response.draftId && response.pendingForm) createSubmissionPrompt(response.draftId, response.pendingForm, response.submissionPromptSeconds);
   else if (attempt < 10) window.setTimeout(() => { void showPendingSubmissionPrompt(attempt + 1); }, 200);
 }
 function escapeHtml(text: string): string { return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }
@@ -421,8 +423,10 @@ function handleSubmit(event: Event): void {
     if (fillFinished) { await fillFinished; captured = snapshot(form); }
     if (controller && isUnchangedFill(controller, captured)) { debugLog('submission.ignored', { reason: 'unchanged-filler-values', formIndex: captured.form.formIndex }); return; }
     debugLog('submission.detected', { formIndex: captured.form.formIndex, fieldCount: captured.fields.length });
-    return request<any>({ type: 'SUBMISSION_OBSERVED', requestId: newRequestId(), form: captured }).then((response) => {
-      if (response.ok && response.draftId) createSubmissionPrompt(response.draftId, captured.form);
+    return request<Response>({ type: 'SUBMISSION_OBSERVED', requestId: newRequestId(), form: captured }).then((response) => {
+      if (response.ok && response.draftId && response.submissionPromptSeconds !== undefined) {
+        createSubmissionPrompt(response.draftId, captured.form, response.submissionPromptSeconds);
+      }
       return response;
     });
   };

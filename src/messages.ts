@@ -38,6 +38,7 @@ export type Response = {
   drafts?: PendingDraft[];
   draftId?: string;
   pendingForm?: FormIdentity;
+  submissionPromptSeconds?: number;
   fill?: FillResult;
   message?: string;
 } | { ok: false; requestId?: string; error: string };
