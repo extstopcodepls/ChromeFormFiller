@@ -1,4 +1,4 @@
-import { parseBackup, valueMatchesKind } from './backup';
+import { parseBackup, parseSharedFillings, prepareSharedFilling, valueMatchesKind } from './backup';
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
@@ -86,19 +86,21 @@ async function requireKeyNow(): Promise<Uint8Array> {
   await setSession({ [ACTIVITY_KEY]: Date.now() });
   return dataKey;
 }
-async function allEntries(key: Uint8Array, strict = false): Promise<SavedFilling[]> {
-  const ids = await getEntryIds();
+async function allEntries(key: Uint8Array): Promise<SavedFilling[]> {
+  return readEntries(key, await getEntryIds());
+}
+async function readEntries(key: Uint8Array, ids: string[], exportLabel?: string): Promise<SavedFilling[]> {
   const entries: SavedFilling[] = [];
   for (const id of ids) {
     const envelope = await getEntryEnvelope(id);
     if (!envelope) {
-      if (strict) throw new Error('Could not export the backup because a saved filling could not be read.');
+      if (exportLabel) throw new Error(`Could not export the ${exportLabel} because a saved filling could not be read.`);
       continue;
     }
     try {
       entries.push(await decryptRecord<SavedFilling>(key, envelope));
     } catch {
-      if (strict) throw new Error('Could not export the backup because a saved filling could not be read.');
+      if (exportLabel) throw new Error(`Could not export the ${exportLabel} because a saved filling could not be read.`);
     }
   }
   return entries;
@@ -271,17 +273,28 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   if (message.type === 'LOCK_VAULT') { await lockVault(); return { ok: true, message: 'Vault locked.' }; }
   if (message.type === 'OPEN_LIBRARY') { await chrome.tabs.create({ url: chrome.runtime.getURL(`library.html${message.draftId ? `?draft=${encodeURIComponent(message.draftId)}` : ''}`) }); return { ok: true, requestId: message.requestId }; }
   if (message.type === 'CANCEL_FILL') { if (message.tabId !== undefined) cancelTabs.add(message.tabId); return { ok: true, requestId: message.requestId }; }
-  if (message.type === 'EXPORT_BACKUP' || message.type === 'IMPORT_BACKUP') {
+  if (message.type === 'EXPORT_BACKUP' || message.type === 'IMPORT_BACKUP'
+    || message.type === 'EXPORT_FILLINGS' || message.type === 'IMPORT_FILLINGS') {
     if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) {
-      throw new Error('Manage backups from the saved fillings page.');
+      throw new Error('Export and import from the saved fillings page.');
     }
     return withVaultState(async () => {
       const key = await requireKeyNow();
       if (message.type === 'EXPORT_BACKUP') {
-        const fillings = await allEntries(key, true);
+        const fillings = await readEntries(key, await getEntryIds(), 'backup');
         return { ok: true, requestId: message.requestId, backup: { format: 'form-filler-backup', version: 1, fillings } };
       }
-      const fillings = parseBackup(message.json);
+      if (message.type === 'EXPORT_FILLINGS') {
+        if (!Array.isArray(message.ids) || !message.ids.length || message.ids.some((id) => typeof id !== 'string' || !id)) {
+          throw new Error('Select at least one saved filling to export.');
+        }
+        const selected = new Set(message.ids);
+        const ids = (await getEntryIds()).filter((id) => selected.has(id));
+        if (ids.length !== selected.size) throw new Error('A selected filling is no longer available.');
+        const fillings = (await readEntries(key, ids, 'selected fillings')).map(prepareSharedFilling);
+        return { ok: true, requestId: message.requestId, sharedFillings: { format: 'form-filler-shared-fillings', version: 1, fillings } };
+      }
+      const fillings = message.type === 'IMPORT_BACKUP' ? parseBackup(message.json) : parseSharedFillings(message.json);
       const ids = await getEntryIds();
       const existing = new Set(ids);
       const additions = fillings.filter((filling) => !existing.has(filling.id));
@@ -373,6 +386,8 @@ function dispatch(message: Message, sender: chrome.runtime.MessageSender): Promi
     case 'CLEAR_VAULT':
     case 'EXPORT_BACKUP':
     case 'IMPORT_BACKUP':
+    case 'EXPORT_FILLINGS':
+    case 'IMPORT_FILLINGS':
       return withEntries(() => handle(message, sender));
     default:
       return handle(message, sender);

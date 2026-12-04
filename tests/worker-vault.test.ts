@@ -124,6 +124,61 @@ describe('worker vault state', () => {
     expect(local['entry:first']).toBeUndefined();
   });
 
+  it('shares only selected fillings and imports them without restoring local file paths', async () => {
+    const form = { origin: 'https://example.test', pathname: '/form', formId: '', formName: '', actionOrigin: 'https://example.test', actionPath: '/submit', method: 'POST', fingerprint: 'form' };
+    const file = {
+      descriptor: { key: 'file', kind: 'file', name: 'file', id: '', label: 'Attachment', index: 0 },
+      value: { tag: 'file', files: [{ name: 'example.pdf', path: 'C:\\private\\example.pdf' }] },
+      included: true,
+    } as const;
+    const excluded = {
+      descriptor: { key: 'private', kind: 'text', name: 'private', id: '', label: 'Private', index: 1 },
+      value: { tag: 'text', value: 'excluded value' },
+      included: false,
+    } as const;
+    const text = {
+      descriptor: { key: 'name', kind: 'text', name: 'name', id: '', label: 'Name', index: 2 },
+      value: { tag: 'text', value: 'shared value' },
+      included: true,
+      waitAfterFillMs: 200,
+    } as const;
+    const selected = { id: 'selected', name: 'Selected', schemaVersion: 1, form, fields: [file, excluded, text], createdAt: 1, updatedAt: 2, lastUsedAt: 3, waitAfterFillMs: 500 };
+    const other = { ...selected, id: 'other', name: 'Other filling', fields: [] };
+    const backup = { format: 'form-filler-backup', version: 1, fillings: [selected, other] };
+    const exportSelected: Message = { type: 'EXPORT_FILLINGS', requestId: 'share', ids: [selected.id] };
+    expect(await dispatch(exportSelected, optionsPage)).toMatchObject({ ok: false });
+
+    await dispatch(unlockMessage);
+    await dispatch({ type: 'IMPORT_BACKUP', requestId: 'seed', json: JSON.stringify(backup) }, optionsPage);
+    expect(await dispatch(exportSelected, { url: 'https://example.test' })).toMatchObject({ ok: false });
+    expect(await dispatch({ ...exportSelected, ids: [] }, optionsPage)).toMatchObject({ ok: false });
+    expect(await dispatch({ ...exportSelected, ids: [selected.id, 'missing'] }, optionsPage)).toMatchObject({ ok: false });
+
+    const shared = await dispatch(exportSelected, optionsPage);
+    if (!shared.ok || !shared.sharedFillings) throw new Error('Could not export the selected filling.');
+    const sharedJson = JSON.stringify(shared.sharedFillings);
+    const { lastUsedAt, ...portable } = selected;
+    expect(JSON.parse(sharedJson)).toEqual({
+      format: 'form-filler-shared-fillings',
+      version: 1,
+      fillings: [{ ...portable, fields: [{ ...file, value: { tag: 'file', files: [{ name: 'example.pdf' }] } }, text] }],
+    });
+    expect(await dispatch({ type: 'EXPORT_BACKUP', requestId: 'backup' }, optionsPage)).toMatchObject({ backup });
+
+    await dispatch({ type: 'DELETE_FILLING', requestId: 'remove', id: selected.id });
+    const modifiedShare = { ...shared.sharedFillings, fillings: [selected] };
+    const importShared: Message = { type: 'IMPORT_FILLINGS', requestId: 'import', json: JSON.stringify(modifiedShare) };
+    expect(await dispatch(importShared, { url: 'https://example.test' })).toMatchObject({ ok: false });
+    expect(await dispatch({ ...importShared, json: JSON.stringify(backup) }, optionsPage)).toMatchObject({ ok: false });
+    expect(await dispatch(importShared, optionsPage)).toMatchObject({ ok: true, importedCount: 1, skippedCount: 0 });
+    expect(await dispatch(importShared, optionsPage)).toMatchObject({ ok: true, importedCount: 0, skippedCount: 1 });
+    expect(await dispatch(exportSelected, optionsPage)).toEqual(shared);
+    const library = await dispatch({ type: 'LIST_LIBRARY', requestId: 'library' }, optionsPage);
+    if (!library.ok) throw new Error(library.error);
+    expect(library.fillings).toEqual([...shared.sharedFillings.fillings, other]);
+    expect(JSON.stringify(local)).not.toContain('shared value');
+  });
+
   it('keeps drafts reviewable with prompts off and uses the saved duration when enabled', async () => {
     const origin = 'https://example.test';
     const sender = { tab: { id: 1, url: origin } } as chrome.runtime.MessageSender;
