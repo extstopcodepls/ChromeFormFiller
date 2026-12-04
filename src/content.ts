@@ -1,4 +1,4 @@
-import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldValue, FillResult, FormIdentity, FormSnapshot, MatchSummary } from './types';
+import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldValue, FillResult, FormIdentity, FormSnapshot, FormStructure, MatchField, MatchSummary } from './types';
 import { createSubmissionGate } from './submission';
 import type { Response } from './messages';
 
@@ -17,7 +17,8 @@ const excludedTypes = new Set(['hidden', 'submit', 'reset', 'button', 'image', '
 let vaultUnlocked = false;
 let debugEnabled = false;
 let revision = 0;
-let pendingPromptShown = false;
+let closeActiveSubmissionPrompt: (() => void) | undefined;
+let ignoredUrlMatchers: RegExp[] | undefined;
 const shownSubmissionDrafts = new Set<string>();
 const controllers = new Map<HTMLFormElement, FormController>();
 const delaySubmission = createSubmissionGate();
@@ -69,7 +70,7 @@ function controlTrace(control: HTMLInputElement | HTMLTextAreaElement | HTMLSele
 function formTrace(form: FormIdentity): Record<string, unknown> {
   return { origin: form.origin, pathname: form.pathname, id: form.formId || '(none)', name: form.formName || '(none)', index: form.formIndex, actionOrigin: form.actionOrigin, actionPath: form.actionPath, method: form.method, fingerprint: form.fingerprint };
 }
-function fieldTrace(field: CapturedField): Record<string, unknown> {
+function fieldTrace(field: MatchField): Record<string, unknown> {
   const descriptor = field.descriptor;
   return { resultKey: descriptor.key, kind: descriptor.kind, matchKeys: descriptor.matchKeys ?? [], id: descriptor.id || '(none)', name: descriptor.name || '(none)', label: descriptor.label || '(none)', position: descriptor.index, included: field.included };
 }
@@ -108,10 +109,24 @@ function readValue(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectE
   if (kind === 'file') return { tag: 'file', files: Array.from((control as HTMLInputElement).files ?? []).map((file) => ({ name: file.name, size: file.size, lastModified: file.lastModified })) };
   return { tag: 'text', value: control.value };
 }
+function readFormFields<T>(form: HTMLFormElement, readField: (control: ReturnType<typeof controlsFor>[number], field: MatchField) => T): { form: FormIdentity; fields: T[] } {
+  const all = controlsFor(form);
+  const identity = formIdentity(form, all);
+  const fields = all.flatMap((control, index) => eligible(control)
+    ? [readField(control, { descriptor: descriptor(control, kindFor(control)!, index, form), included: true })]
+    : []);
+  return { form: identity, fields };
+}
+function formStructure(form: HTMLFormElement): FormStructure {
+  return readFormFields(form, (_control, field) => field);
+}
 function snapshot(form: HTMLFormElement): FormSnapshot {
-  const all = controlsFor(form); const formId = formIdentity(form, all); const fields: CapturedField[] = [];
-  all.forEach((control, index) => { if (!eligible(control)) return; const kind = kindFor(control)!; fields.push({ descriptor: descriptor(control, kind, index, form), value: readValue(control, kind), included: true, ...(kind === 'file' ? { unavailableReason: 'A reusable local path was not exposed by Chrome during capture.' } : {}) }); });
-  return { form: formId, fields, capturedAt: Date.now(), revision, completeness: 'complete' };
+  const captured = readFormFields(form, (control, field) => ({
+    ...field,
+    value: readValue(control, field.descriptor.kind),
+    ...(field.descriptor.kind === 'file' ? { unavailableReason: 'A reusable local path was not exposed by Chrome during capture.' } : {}),
+  }));
+  return { ...captured, capturedAt: Date.now(), revision, completeness: 'complete' };
 }
 function fillingState(captured: FormSnapshot): string {
   // Compare current values, including file metadata, rather than revision/event
@@ -252,8 +267,38 @@ function showFillResult(controller: FormController, fillResult: FillResult): voi
 }
 function formatDate(timestamp?: number): string { return timestamp ? new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'never used'; }
 function currentSummary(field: CapturedField): string { const value = field.value; if (value.tag === 'file') return value.files.map((file) => file.name).join(', ') || '(empty file selection)'; if (value.tag === 'options') return value.values.join(', ') || '(empty selection)'; if (value.tag === 'boolean') return String(value.value); if (value.tag === 'radio') return value.value ?? '(none selected)'; return value.value || '(empty)'; }
+function isCaptureIgnored(): boolean {
+  return ignoredUrlMatchers?.some((matcher) => matcher.test(location.href)) ?? false;
+}
+function updateIgnoredUrls(sources: string[]): void {
+  ignoredUrlMatchers = sources.map((source) => new RegExp(source));
+  if (isCaptureIgnored()) closeActiveSubmissionPrompt?.();
+  for (const controller of controllers.values()) if (!controller.menu.hidden) renderMenu(controller);
+}
+async function ignoreCurrentUrl(): Promise<Response> {
+  const response = await request<Response>({ type: 'IGNORE_CURRENT_URL', requestId: newRequestId() });
+  if (response.ok && response.ignoredUrlSources) updateIgnoredUrls(response.ignoredUrlSources);
+  return response;
+}
+function appendIgnoreAction(controller: FormController, ignored: boolean): void {
+  if (ignored) {
+    const notice = document.createElement('div'); notice.className = 'notice'; notice.textContent = 'Saving is disabled for this URL.';
+    controller.menu.append(notice);
+    return;
+  }
+  const ignore = document.createElement('button'); ignore.className = 'menu-item action'; ignore.type = 'button'; ignore.textContent = 'Ignore this URL';
+  ignore.addEventListener('click', async () => {
+    ignore.disabled = true;
+    const response = await ignoreCurrentUrl();
+    if (response.ok) close(controller);
+    else ignore.disabled = false;
+    setStatus(controller, response.ok ? 'URL ignored. Edit ignored URLs in the extension popup.' : response.error);
+  });
+  controller.menu.append(ignore);
+}
 function renderMenu(controller: FormController): void {
   controller.menu.replaceChildren();
+  const ignored = isCaptureIgnored();
   if (!vaultUnlocked) {
     const locked = document.createElement('div'); locked.className = 'notice'; locked.textContent = 'Unlock to save or fill.';
     const unlock = document.createElement('button'); unlock.className = 'menu-item action'; unlock.type = 'button'; unlock.textContent = 'Unlock vault';
@@ -263,11 +308,14 @@ function renderMenu(controller: FormController): void {
         setStatus(controller, response.ok ? 'Complete vault unlock in the extension tab.' : response.error);
       }).finally(() => { unlock.disabled = false; });
     });
-    controller.menu.append(locked, unlock); return;
+    controller.menu.append(locked, unlock);
+    appendIgnoreAction(controller, ignored);
+    return;
   }
   if (controller.matches.length) { const heading = document.createElement('div'); heading.className = 'menu-heading'; heading.textContent = 'Saved fillings'; controller.menu.append(heading); }
   for (const match of controller.matches) { const item = document.createElement('button'); item.className = 'menu-item'; item.type = 'button'; item.innerHTML = `<span>${escapeHtml(match.name)}</span><small>${formatDate(match.lastUsedAt)} · ${match.fieldCount} fields</small>`; item.addEventListener('click', () => previewFill(controller, match)); controller.menu.append(item); }
-  if (!controller.filling && !isUnchangedFill(controller)) { const save = document.createElement('button'); save.className = 'menu-item action'; save.type = 'button'; save.textContent = 'Save current filling'; save.addEventListener('click', () => void saveCurrent(controller)); controller.menu.append(save); }
+  if (!ignored && !controller.filling && !isUnchangedFill(controller)) { const save = document.createElement('button'); save.className = 'menu-item action'; save.type = 'button'; save.textContent = 'Save current filling'; save.addEventListener('click', () => void saveCurrent(controller)); controller.menu.append(save); }
+  appendIgnoreAction(controller, ignored);
   const manage = document.createElement('button'); manage.className = 'menu-item action'; manage.type = 'button'; manage.textContent = 'Manage fillings for this form'; manage.addEventListener('click', () => void openLibrary()); controller.menu.append(manage);
 }
 function previewFill(controller: FormController, match: MatchSummary): void {
@@ -298,35 +346,41 @@ function previewFill(controller: FormController, match: MatchSummary): void {
   }
   controller.menu.scrollTop = 0;
 }
-function closeSubmissionPrompt(host: HTMLDivElement): void { host.remove(); pendingPromptShown = false; }
 function createSubmissionPrompt(draftId: string, form: FormIdentity, seconds: number): void {
-  if (!vaultUnlocked || pendingPromptShown || shownSubmissionDrafts.has(draftId)) return;
-  pendingPromptShown = true;
+  if (!vaultUnlocked || isCaptureIgnored() || closeActiveSubmissionPrompt || shownSubmissionDrafts.has(draftId)) return;
   shownSubmissionDrafts.add(draftId);
   const host = document.createElement('div'); host.className = 'form-filler-submission-prompt'; host.style.position = 'fixed'; host.style.top = '16px'; host.style.right = '16px'; host.style.zIndex = '2147483647'; host.style.pointerEvents = 'auto';
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style'); style.textContent = `:host{all:initial;font-family:system-ui,sans-serif;color:#172033}.card{width:320px;padding:8px;border:1px solid #fbbf24;border-radius:10px;background:#fff;box-shadow:0 8px 30px #0003}.heading{padding:8px 9px;font-size:14px;font-weight:700}.notice{padding:4px 9px 10px;color:#475569;font-size:13px;line-height:1.4}.actions{display:grid;gap:4px}.action{display:block;width:100%;border:0;border-top:1px solid #eef2f7;border-radius:6px;padding:9px;background:#fff;color:#3730a3;text-align:left;cursor:pointer}.action:hover{background:#eef2ff}.action:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}.secondary{color:#475569;font-size:12px}`;
   const card = document.createElement('div'); card.className = 'card'; const heading = document.createElement('div'); heading.className = 'heading'; heading.textContent = 'Save this filling?'; const notice = document.createElement('div'); notice.className = 'notice'; notice.textContent = 'A submission attempt was detected. Choose what to do with the captured values.'; const actions = document.createElement('div'); actions.className = 'actions';
-  const finish = (): void => { window.clearTimeout(timer); closeSubmissionPrompt(host); };
+  const finish = (): void => { window.clearTimeout(timer); host.remove(); closeActiveSubmissionPrompt = undefined; };
   const review = document.createElement('button'); review.className = 'action'; review.type = 'button'; review.textContent = 'Review and save'; review.addEventListener('click', () => { finish(); void request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId(), draftId }); });
   const dismiss = document.createElement('button'); dismiss.className = 'action secondary'; dismiss.type = 'button'; dismiss.textContent = 'Dismiss'; dismiss.addEventListener('click', () => { finish(); void request<any>({ type: 'DISMISS_DRAFT', requestId: newRequestId(), id: draftId }); });
   const never = document.createElement('button'); never.className = 'action secondary'; never.type = 'button'; never.textContent = 'Never offer for this form'; never.addEventListener('click', () => { finish(); void request<any>({ type: 'IGNORE_FORM', requestId: newRequestId(), form }).then(() => request<any>({ type: 'DISMISS_DRAFT', requestId: newRequestId(), id: draftId })); });
+  const ignore = document.createElement('button'); ignore.className = 'action secondary'; ignore.type = 'button'; ignore.textContent = 'Ignore this URL';
+  ignore.addEventListener('click', async () => {
+    ignore.disabled = true;
+    const response = await ignoreCurrentUrl();
+    if (response.ok) void request<Response>({ type: 'DISMISS_DRAFT', requestId: newRequestId(), id: draftId });
+    else { notice.textContent = response.error; ignore.disabled = false; }
+  });
   const timer = window.setTimeout(finish, seconds * 1000);
-  actions.append(review, dismiss, never); card.append(heading, notice, actions); shadow.append(style, card); document.documentElement.append(host);
+  closeActiveSubmissionPrompt = finish;
+  actions.append(review, ignore, dismiss, never); card.append(heading, notice, actions); shadow.append(style, card); document.documentElement.append(host);
 }
 async function showPendingSubmissionPrompt(attempt = 0): Promise<void> {
-  if (!vaultUnlocked || pendingPromptShown) return;
+  if (!vaultUnlocked || isCaptureIgnored() || closeActiveSubmissionPrompt) return;
   const response = await request<Response>({ type: 'GET_PENDING_SUBMISSION', requestId: newRequestId(), origin: location.origin });
   if (!response.ok || response.submissionPromptSeconds === undefined) return;
   if (response.draftId && response.pendingForm) createSubmissionPrompt(response.draftId, response.pendingForm, response.submissionPromptSeconds);
   else if (attempt < 10) window.setTimeout(() => { void showPendingSubmissionPrompt(attempt + 1); }, 200);
 }
 function escapeHtml(text: string): string { return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }
-async function refreshMatches(controller: FormController): Promise<void> { if (!vaultUnlocked) { controller.matches = []; renderMenu(controller); return; } const current = snapshot(controller.form); debugLog('matches.requested', { form: { index: current.form.formIndex, id: current.form.formId || '(none)', name: current.form.formName || '(none)', pathname: current.form.pathname, fingerprint: current.form.fingerprint }, controls: controlsFor(controller.form).map(controlTrace), serializedFields: current.fields.map(fieldTrace) }); const response = await request<any>({ type: 'LIST_MATCHES', requestId: newRequestId(), form: current.form, fields: current.fields }); if (!vaultUnlocked) return; if (response.ok) { controller.matches = response.matches ?? []; debugLog('matches.listed', { formIndex: current.form.formIndex, fingerprint: current.form.fingerprint, count: controller.matches.length, matches: controller.matches.map((match) => ({ id: match.id, name: match.name, fieldCount: match.fieldCount })) }); renderMenu(controller); } else debugLog('matches.error', { formIndex: current.form.formIndex, message: response.error }); }
+async function refreshMatches(controller: FormController): Promise<void> { if (!vaultUnlocked) { controller.matches = []; renderMenu(controller); return; } const current = formStructure(controller.form); debugLog('matches.requested', { form: { index: current.form.formIndex, id: current.form.formId || '(none)', name: current.form.formName || '(none)', pathname: current.form.pathname, fingerprint: current.form.fingerprint }, controls: controlsFor(controller.form).map(controlTrace), serializedFields: current.fields.map(fieldTrace) }); const response = await request<any>({ type: 'LIST_MATCHES', requestId: newRequestId(), form: current.form, fields: current.fields }); if (!vaultUnlocked) return; if (response.ok) { controller.matches = response.matches ?? []; debugLog('matches.listed', { formIndex: current.form.formIndex, fingerprint: current.form.fingerprint, count: controller.matches.length, matches: controller.matches.map((match) => ({ id: match.id, name: match.name, fieldCount: match.fieldCount })) }); renderMenu(controller); } else debugLog('matches.error', { formIndex: current.form.formIndex, message: response.error }); }
 async function fill(controller: FormController, id: string): Promise<void> {
   if (controller.filling) return;
   close(controller); setStatus(controller, 'Filling…');
-  const current = snapshot(controller.form); const form = current.form;
+  const current = formStructure(controller.form); const form = current.form;
   const selected = controller.matches.find((match) => match.id === id);
   const fieldsByKey = new Map(current.fields.map((field) => [field.descriptor.key, field]));
   const savedFieldsByKey = new Map(selected?.preview.map((field) => [field.key, field]) ?? []);
@@ -343,7 +397,7 @@ async function fill(controller: FormController, id: string): Promise<void> {
       setStatus(controller, response.error); return;
     }
     const fillResult: FillResult = response.fill;
-    if (!controller.editedDuringFill && fillResult.fields.some((field) => ['filled', 'unchanged'].includes(field.status))) {
+    if (!isCaptureIgnored() && !controller.editedDuringFill && fillResult.fields.some((field) => ['filled', 'unchanged'].includes(field.status))) {
       controller.filledState = fillingState(snapshot(controller.form));
     }
     debugLog('fill.completed', {
@@ -363,7 +417,7 @@ async function fill(controller: FormController, id: string): Promise<void> {
   }
   await refreshMatches(controller);
 }
-async function saveCurrent(controller: FormController): Promise<void> { close(controller); const captured = snapshot(controller.form); if (controller.filling || isUnchangedFill(controller, captured)) return; debugLog('capture.requested', { formIndex: captured.form.formIndex, fieldCount: captured.fields.length, serializedFields: captured.fields.map(fieldTrace) }); const response = await request<any>({ type: 'CAPTURE_FORM', requestId: newRequestId(), form: captured, saveDraft: true }); if (!response.ok) { debugLog('capture.error', { formIndex: captured.form.formIndex, message: response.error }); setStatus(controller, response.error); return; } debugLog('capture.completed', { formIndex: captured.form.formIndex, draftCreated: !!response.draftId }); await request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId(), draftId: response.draftId }); }
+async function saveCurrent(controller: FormController): Promise<void> { close(controller); if (isCaptureIgnored()) return; const captured = snapshot(controller.form); if (controller.filling || isUnchangedFill(controller, captured)) return; debugLog('capture.requested', { formIndex: captured.form.formIndex, fieldCount: captured.fields.length, serializedFields: captured.fields.map(fieldTrace) }); const response = await request<any>({ type: 'CAPTURE_FORM', requestId: newRequestId(), form: captured, saveDraft: true }); if (!response.ok) { debugLog('capture.error', { formIndex: captured.form.formIndex, message: response.error }); setStatus(controller, response.error); return; } debugLog('capture.completed', { formIndex: captured.form.formIndex, draftCreated: !!response.draftId }); await request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId(), draftId: response.draftId }); }
 async function openLibrary(): Promise<void> { await request<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId() }); }
 function buildController(form: HTMLFormElement): FormController {
   const host = document.createElement('div'); host.className = 'form-filler-host'; host.style.position = 'fixed'; host.style.zIndex = '2147483646'; host.style.pointerEvents = 'auto'; const shadow = host.attachShadow({ mode: 'open' });
@@ -410,7 +464,7 @@ function buildController(form: HTMLFormElement): FormController {
 function discover(): void { for (const form of Array.from(document.forms)) if (!controllers.has(form)) controllers.set(form, buildController(form)); for (const [form, controller] of controllers) if (!document.contains(form)) { controller.host.remove(); controllers.delete(form); } for (const controller of controllers.values()) position(controller); }
 function handleSubmit(event: Event): void {
   const form = event.target instanceof HTMLFormElement ? event.target : undefined;
-  if (!form) return;
+  if (!form || !ignoredUrlMatchers || isCaptureIgnored()) return;
   const controller = controllers.get(form);
   if (!vaultUnlocked) { debugLog('submission.ignored', { reason: 'vault-locked' }); if (controller) setStatus(controller, 'Unlock the vault before submitting to enable save offers.'); return; }
   let captured = snapshot(form);
@@ -420,7 +474,7 @@ function handleSubmit(event: Event): void {
     // A submit can arrive before START_FILL replies (or during a configured
     // replay wait). Decide from the completed fill and the values that will
     // actually be submitted, rather than creating a draft for replay events.
-    if (fillFinished) { await fillFinished; captured = snapshot(form); }
+    if (fillFinished) { await fillFinished; if (isCaptureIgnored()) return; captured = snapshot(form); }
     if (controller && isUnchangedFill(controller, captured)) { debugLog('submission.ignored', { reason: 'unchanged-filler-values', formIndex: captured.form.formIndex }); return; }
     debugLog('submission.detected', { formIndex: captured.form.formIndex, fieldCount: captured.fields.length });
     return request<Response>({ type: 'SUBMISSION_OBSERVED', requestId: newRequestId(), form: captured }).then((response) => {
@@ -436,9 +490,9 @@ function handleSubmit(event: Event): void {
 }
 async function boot(): Promise<void> {
   let receivedVaultState = false;
-  chrome.runtime.onMessage.addListener((message) => { if (message?.type === 'DEBUG_STATE') { debugEnabled = !!message.enabled; debugLog('debug.enabled', { enabled: debugEnabled }); return; } if (message?.type === 'VAULT_STATE') { receivedVaultState = true; vaultUnlocked = !!message.unlocked; debugLog('vault.state', { unlocked: vaultUnlocked }); for (const controller of controllers.values()) { controller.matches = []; renderMenu(controller); setStatus(controller, vaultUnlocked ? 'Vault unlocked.' : 'Vault locked.'); if (vaultUnlocked) void refreshMatches(controller); } } });
+  chrome.runtime.onMessage.addListener((message) => { if (message?.type === 'IGNORED_URLS_STATE') { updateIgnoredUrls(message.sources); return; } if (message?.type === 'DEBUG_STATE') { debugEnabled = !!message.enabled; debugLog('debug.enabled', { enabled: debugEnabled }); return; } if (message?.type === 'VAULT_STATE') { receivedVaultState = true; vaultUnlocked = !!message.unlocked; debugLog('vault.state', { unlocked: vaultUnlocked }); for (const controller of controllers.values()) { controller.matches = []; renderMenu(controller); setStatus(controller, vaultUnlocked ? 'Vault unlocked.' : 'Vault locked.'); if (vaultUnlocked) void refreshMatches(controller); } } });
   document.addEventListener('submit', handleSubmit, true);
-  const initial = await request<any>({ type: 'GET_SITE_STATUS', requestId: newRequestId() }); if (!initial.ok || !initial.status?.enabled) return; if (!receivedVaultState) vaultUnlocked = !!initial.status.unlocked; debugEnabled = !!initial.status.debug; debugLog('boot', { origin: location.origin, formCount: document.forms.length, vaultUnlocked }); discover(); void showPendingSubmissionPrompt();
+  const initial = await request<Response>({ type: 'GET_SITE_STATUS', requestId: newRequestId() }); if (!initial.ok || !initial.status?.enabled) return; if (!ignoredUrlMatchers) updateIgnoredUrls(initial.ignoredUrlSources ?? []); if (!receivedVaultState) vaultUnlocked = !!initial.status.unlocked; debugEnabled = !!initial.status.debug; debugLog('boot', { origin: location.origin, formCount: document.forms.length, vaultUnlocked }); discover(); void showPendingSubmissionPrompt();
   const observer = new MutationObserver(() => { window.clearTimeout((observer as any)._timer); (observer as any)._timer = window.setTimeout(discover, 150); }); observer.observe(document.documentElement, { childList: true, subtree: true });
   addEventListener('scroll', () => { for (const controller of controllers.values()) position(controller); }, { passive: true }); addEventListener('resize', () => { for (const controller of controllers.values()) position(controller); });
   document.addEventListener('input', handleEdit, true); document.addEventListener('change', handleEdit, true);

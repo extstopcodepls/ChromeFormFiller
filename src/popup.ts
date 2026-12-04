@@ -27,8 +27,51 @@ function render(): void {
   if (status?.unlocked) { const lock = el('button', 'button', 'Lock vault'); lock.addEventListener('click', () => void run('LOCK_VAULT')); stack.append(lock); }
   else stack.append(createUnlockForm(() => void load(), 'Unlock vault'));
   const open = el('button', 'link', 'Open saved fillings'); open.addEventListener('click', () => void sendMessage<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId() })); stack.append(open);
+  const ignored = el('button', 'link', 'Edit ignored URLs'); ignored.addEventListener('click', () => void editIgnoredUrls(ignored)); stack.append(ignored);
   if ((status?.pendingCount ?? 0) > 0) { const pending = el('div', 'status', `${status!.pendingCount} submission candidate${status!.pendingCount === 1 ? '' : 's'} waiting for review.`); const review = el('button', 'button primary', 'Review and save'); review.addEventListener('click', () => void sendMessage<any>({ type: 'OPEN_LIBRARY', requestId: newRequestId() })); pending.append(el('br'), review); stack.append(pending); }
   const error = el('div', 'status small', ''); error.id = 'error'; error.hidden = true; stack.append(error); panel.append(stack); app.append(panel);
+}
+async function editIgnoredUrls(button: HTMLButtonElement): Promise<void> {
+  button.disabled = true;
+  const response = await sendMessage({ type: 'LIST_IGNORED_URLS', requestId: newRequestId() });
+  button.disabled = false;
+  if (!button.isConnected) return;
+  if (!response.ok) { showError(response.error); return; }
+  let patterns = response.ignoredUrlPatterns ?? [];
+
+  const panel = el('section', 'panel');
+  const form = el('form', 'stack');
+  const label = el('label', 'field', 'URL patterns');
+  const input = el('textarea');
+  input.rows = 7;
+  input.spellcheck = false;
+  input.value = patterns.join('\n');
+  input.setAttribute('aria-describedby', 'ignored-urls-help');
+  label.append(input);
+  const help = el('div', 'muted small', 'Enter one pattern per line to match the full URL. * matches any sequence of characters, including an empty one. Use http://* for all HTTP pages or * for all pages.');
+  help.id = 'ignored-urls-help';
+  const result = el('div', 'small');
+  result.setAttribute('role', 'status');
+  const save = el('button', 'button primary', 'Save ignored URLs');
+  save.type = 'submit';
+  const back = el('button', 'link', 'Back');
+  back.type = 'button';
+  back.addEventListener('click', render);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    input.disabled = save.disabled = true;
+    const updated = await sendMessage({ type: 'SET_IGNORED_URLS', requestId: newRequestId(), patterns: input.value.split(/\r?\n/), previousPatterns: patterns });
+    input.disabled = save.disabled = false;
+    if (!updated.ok) { result.textContent = updated.error; return; }
+    patterns = updated.ignoredUrlPatterns ?? [];
+    input.value = patterns.join('\n');
+    result.textContent = 'Ignored URLs saved.';
+  });
+  form.append(label, help, save, result, back);
+  panel.append(el('h1', 'title', 'Ignored URLs'), form);
+  app.replaceChildren(panel);
+  input.focus();
 }
 function renderLoading(): void {
   const panel = el('section', 'panel');

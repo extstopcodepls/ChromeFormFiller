@@ -2,7 +2,8 @@ import { parseBackup, valueMatchesKind } from './backup';
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
-import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getSession, getSubmissionPromptSettings, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
+import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
+import { exactUrlPattern, urlPatternSource } from './ignored-urls';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
 import { captureFilePaths, replay, safeDebugReason } from './replay';
@@ -136,6 +137,17 @@ async function debugLog(event: string, details: Record<string, unknown> = {}): P
 // notifications in order, but never hold the vault state queue on their replies.
 async function broadcast(message: unknown): Promise<void> { const tabs = await chrome.tabs.query({}); for (const tab of tabs) if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, message).catch(() => undefined); }
 
+async function isIgnoredUrl(url?: string): Promise<boolean> {
+  return !!url && (await getIgnoredUrlPatterns()).some((pattern) => new RegExp(urlPatternSource(pattern)).test(url));
+}
+
+async function updateIgnoredUrls(patterns: string[]): Promise<string[]> {
+  const sources = patterns.map(urlPatternSource);
+  await setIgnoredUrlPatterns(patterns);
+  await broadcast({ type: 'IGNORED_URLS_STATE', sources }).catch(() => undefined);
+  return sources;
+}
+
 async function registerOrigin(origin: string): Promise<void> {
   const pending = originRegistrations.get(origin);
   if (pending) return pending;
@@ -229,7 +241,26 @@ void workerReady.then(async () => { await reconcile(); await finishPendingEnable
 async function handle(message: Message, sender: chrome.runtime.MessageSender): Promise<Response> {
   await workerReady;
   const tabId = sender.tab?.id; const tabUrl = sender.tab?.url ?? ('tabUrl' in message ? message.tabUrl : undefined); const senderOrigin = originFromUrl(tabUrl);
-  if (message.type === 'GET_SITE_STATUS') return { ok: true, requestId: message.requestId, status: await getSiteStatus(tabId, tabUrl) };
+  const pageUrl = sender.url ?? sender.tab?.url;
+  if (message.type === 'GET_SITE_STATUS') return { ok: true, requestId: message.requestId, status: await getSiteStatus(tabId, tabUrl ?? pageUrl), ignoredUrlSources: sender.tab ? (await getIgnoredUrlPatterns()).map(urlPatternSource) : undefined };
+  if (message.type === 'LIST_IGNORED_URLS' || message.type === 'SET_IGNORED_URLS') {
+    if (sender.url !== chrome.runtime.getURL('popup.html')) throw new Error('Manage ignored URLs from the extension popup.');
+    const stored = await getIgnoredUrlPatterns();
+    if (message.type === 'LIST_IGNORED_URLS') return { ok: true, ignoredUrlPatterns: stored };
+    if (JSON.stringify(message.previousPatterns) !== JSON.stringify(stored)) throw new Error('The list changed. Reopen the editor and try again.');
+    if (!Array.isArray(message.patterns) || message.patterns.some((pattern) => typeof pattern !== 'string')) throw new Error('Enter one URL pattern per line.');
+    const patterns = [...new Set(message.patterns.map((pattern) => pattern.trim()).filter(Boolean))];
+    await updateIgnoredUrls(patterns);
+    return { ok: true, ignoredUrlPatterns: patterns };
+  }
+  if (message.type === 'IGNORE_CURRENT_URL') {
+    const origin = originFromUrl(pageUrl);
+    if (!sender.tab || !pageUrl || !origin || !(await enabled(origin))) throw new Error('This site is not authorized.');
+    const patterns = await getIgnoredUrlPatterns();
+    const pattern = exactUrlPattern(pageUrl);
+    if (!patterns.includes(pattern)) patterns.push(pattern);
+    return { ok: true, ignoredUrlSources: await updateIgnoredUrls(patterns) };
+  }
   if (message.type === 'SET_DEBUG') { const config = await getConfig(); config.debug = message.enabled; await setConfig(config); await setSession({ debug: message.enabled }); await broadcast({ type: 'DEBUG_STATE', enabled: message.enabled }); console.info('[Form Filler][worker]', 'debug state changed', { enabled: message.enabled }); return { ok: true, requestId: message.requestId, status: await getSiteStatus(tabId, tabUrl) }; }
   if (message.type === 'ENABLE_SITE_INTENT') { if (!senderOrigin) throw new Error('Only ordinary HTTP and HTTPS pages can be enabled.'); await setSession({ [PENDING_ENABLE_KEY]: senderOrigin }); return { ok: true, requestId: message.requestId }; }
   if (message.type === 'CANCEL_ENABLE_SITE_INTENT') { await chrome.storage.session.remove(PENDING_ENABLE_KEY); return { ok: true, requestId: message.requestId }; }
@@ -296,22 +327,37 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   const key = await requireKey();
   if (message.type === 'GET_PENDING_SUBMISSION') {
     const prompt = await getSubmissionPromptSettings();
-    if (!prompt.enabled) return { ok: true, requestId: message.requestId };
+    if (!prompt.enabled || await isIgnoredUrl(pageUrl)) return { ok: true, requestId: message.requestId };
     const draft = await pendingSubmissionForTab(key, tabId, message.origin ?? senderOrigin);
     return { ok: true, requestId: message.requestId, draftId: draft?.id, pendingForm: draft?.form, submissionPromptSeconds: prompt.seconds };
   }
-  if (message.type === 'LIST_MATCHES') { if (sender.tab && (senderOrigin !== message.form.origin || !(await enabled(message.form.origin)))) throw new Error('This site is not authorized.'); const candidates = await allEntries(key); const current = message.fields ? { form: message.form, fields: message.fields, capturedAt: 0, revision: 0, completeness: 'complete' as const } : undefined; const matches = current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form); if (current) { for (const candidate of candidates) await debugLog('match.candidate', { tabId, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) }); } await debugLog('matches.listed', { tabId, formIndex: message.form.formIndex, fingerprint: message.form.fingerprint, candidateCount: candidates.length, count: matches.length, matchedEntryIds: matches.map((entry) => entry.id) }); return { ok: true, requestId: message.requestId, matches: matches.map((entry) => ({ id: entry.id, name: entry.name, lastUsedAt: entry.lastUsedAt, updatedAt: entry.updatedAt, fieldCount: entry.fields.filter((field) => field.included).length, preview: entry.fields.filter((field) => field.included).map((field) => ({ key: field.descriptor.key, label: field.descriptor.label || field.descriptor.name || field.descriptor.kind, kind: field.descriptor.kind, id: field.descriptor.id, name: field.descriptor.name, index: field.descriptor.index, matchKeys: fieldMatchKeys(field.descriptor), value: fieldSummary(field) })) })) }; }
-  if (message.type === 'CAPTURE_FORM') { if (sender.tab && (senderOrigin !== message.form.form.origin || !(await enabled(message.form.form.origin)))) throw new Error('This site is not authorized.'); await debugLog('capture.requested', { tabId, formIndex: message.form.form.formIndex, fieldCount: message.form.fields.length, serializedFields: message.form.fields.map(serializedFieldSummary) }); const captured = tabId === undefined ? message.form : await withTabQueue(tabId, () => captureSnapshot(tabId, message.form)); const draftId = await saveDraft(captured, tabId, false); await debugLog('capture.completed', { tabId, formIndex: captured.form.formIndex, fieldCount: captured.fields.length, serializedFields: captured.fields.map(serializedFieldSummary) }); return { ok: true, requestId: message.requestId, draftId }; }
-  if (message.type === 'SUBMISSION_OBSERVED') {
-    if (sender.tab && (senderOrigin !== message.form.form.origin || !(await enabled(message.form.form.origin)))) throw new Error('This site is not authorized.');
-    await debugLog('submission.detected', { tabId, formIndex: message.form.form.formIndex, fieldCount: message.form.fields.length, serializedFields: message.form.fields.map(serializedFieldSummary) });
-    const config = await getConfig();
-    if (config.ignoredForms.includes(formKey(message.form.form))) {
+  if (message.type === 'LIST_MATCHES') { if (sender.tab && (senderOrigin !== message.form.origin || !(await enabled(message.form.origin)))) throw new Error('This site is not authorized.'); const candidates = await allEntries(key); const current = message.fields ? { form: message.form, fields: message.fields } : undefined; const matches = current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form); if (current) { for (const candidate of candidates) await debugLog('match.candidate', { tabId, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) }); } await debugLog('matches.listed', { tabId, formIndex: message.form.formIndex, fingerprint: message.form.fingerprint, candidateCount: candidates.length, count: matches.length, matchedEntryIds: matches.map((entry) => entry.id) }); return { ok: true, requestId: message.requestId, matches: matches.map((entry) => ({ id: entry.id, name: entry.name, lastUsedAt: entry.lastUsedAt, updatedAt: entry.updatedAt, fieldCount: entry.fields.filter((field) => field.included).length, preview: entry.fields.filter((field) => field.included).map((field) => ({ key: field.descriptor.key, label: field.descriptor.label || field.descriptor.name || field.descriptor.kind, kind: field.descriptor.kind, id: field.descriptor.id, name: field.descriptor.name, index: field.descriptor.index, matchKeys: fieldMatchKeys(field.descriptor), value: fieldSummary(field) })) })) }; }
+  if (message.type === 'CAPTURE_FORM' || message.type === 'SUBMISSION_OBSERVED') {
+    const submission = message.type === 'SUBMISSION_OBSERVED';
+    if (sender.tab && (originFromUrl(pageUrl) !== message.form.form.origin || !(await enabled(message.form.form.origin)))) throw new Error('This site is not authorized.');
+    const ignored: Response = submission
+      ? { ok: true, requestId: message.requestId, message: 'This URL is ignored.' }
+      : { ok: false, requestId: message.requestId, error: 'Saving is disabled for this URL.' };
+    if (await isIgnoredUrl(pageUrl)) return ignored;
+    await debugLog(submission ? 'submission.detected' : 'capture.requested', { tabId, formIndex: message.form.form.formIndex, fieldCount: message.form.fields.length, serializedFields: message.form.fields.map(serializedFieldSummary) });
+    if (submission && (await getConfig()).ignoredForms.includes(formKey(message.form.form))) {
       await debugLog('submission.ignored', { tabId, formIndex: message.form.form.formIndex });
       return { ok: true, requestId: message.requestId, message: 'This form is ignored.' };
     }
-    const captured = tabId === undefined ? message.form : await withTabQueue(tabId, () => captureSnapshot(tabId, message.form));
-    const draftId = await saveDraft(captured, tabId, true);
+    const captured = tabId === undefined ? message.form : await withTabQueue(tabId, async () => {
+      if (await isIgnoredUrl(pageUrl)) return undefined;
+      return captureSnapshot(tabId, message.form);
+    });
+    if (!captured) return ignored;
+    const draftId = await withEntries(async () => {
+      if (await isIgnoredUrl(pageUrl)) return undefined;
+      return saveDraft(captured, tabId, submission);
+    });
+    if (!draftId) return ignored;
+    if (!submission) {
+      await debugLog('capture.completed', { tabId, formIndex: captured.form.formIndex, fieldCount: captured.fields.length, serializedFields: captured.fields.map(serializedFieldSummary) });
+      return { ok: true, requestId: message.requestId, draftId };
+    }
     if (tabId !== undefined) await chrome.action.setBadgeText({ tabId, text: '?' });
     await chrome.action.setBadgeBackgroundColor({ color: '#d97706' }).catch(() => undefined);
     await debugLog('submission.draft-created', { tabId, formIndex: captured.form.formIndex, serializedFields: captured.fields.map(serializedFieldSummary) });
@@ -343,7 +389,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     if (tabId === undefined) throw new Error('Replay requires a browser tab.');
     if (senderOrigin !== message.form.origin || !(await enabled(message.form.origin))) throw new Error('This site is not authorized.');
     const candidates = await allEntries(key);
-    const current = message.fields ? { form: message.form, fields: message.fields, capturedAt: 0, revision: 0, completeness: 'complete' as const } : undefined;
+    const current = message.fields ? { form: message.form, fields: message.fields } : undefined;
     if (current) {
       for (const candidate of candidates) await debugLog('fill.match.candidate', { tabId, requestedEntryId: message.id, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) });
     }
@@ -366,6 +412,8 @@ async function lockVault(): Promise<void> { return withVaultState(lockVaultNow);
 async function lockVaultNow(): Promise<void> { dataKey = undefined; await chrome.storage.session.clear(); await broadcast({ type: 'VAULT_STATE', unlocked: false }); }
 function dispatch(message: Message, sender: chrome.runtime.MessageSender): Promise<Response> {
   switch (message.type) {
+    case 'SET_IGNORED_URLS':
+    case 'IGNORE_CURRENT_URL':
     case 'SAVE_FILLING':
     case 'UPDATE_FILLING':
     case 'DELETE_FILLING':

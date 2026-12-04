@@ -9,11 +9,13 @@ class Element {
   type = '';
   value = '';
   disabled = false;
+  isConnected = true;
   listeners = new Map<string, (...args: any[]) => void>();
   constructor(readonly tag: string) {}
   append(...children: Element[]) { this.children.push(...children); }
   replaceChildren(...children: Element[]) { this.children = children; }
   setAttribute() {}
+  focus() {}
   addEventListener(event: string, listener: (...args: any[]) => void) { this.listeners.set(event, listener); }
   all(): Element[] { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
@@ -52,6 +54,25 @@ describe('popup startup recovery', () => {
     await import('../src/popup');
     expect(texts()).toContain('Form Filler');
     expect(texts()).toContain('Connecting to the extension…');
+  });
+
+  it('loads and saves ignored URL patterns from the popup', async () => {
+    send.mockImplementation((message, callback) => {
+      if (message.type === 'LIST_IGNORED_URLS') callback({ ok: true, ignoredUrlPatterns: ['http://*'] });
+      else if (message.type === 'SET_IGNORED_URLS') callback({ ok: true, ignoredUrlPatterns: message.patterns });
+      else callback({ ok: true, status });
+    });
+    await import('../src/popup'); await flush();
+    click('Edit ignored URLs'); await flush();
+    const form = app.all().find((node) => node.tag === 'textarea')!;
+    expect(form.value).toBe('http://*');
+    form.value = 'https://example.test/private/*';
+    const editor = app.all().find((node) => node.tag === 'form')!;
+    editor.listeners.get('submit')!({ preventDefault() {} }); await flush();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'SET_IGNORED_URLS', patterns: ['https://example.test/private/*'], previousPatterns: ['http://*'],
+    }), expect.any(Function));
+    expect(texts()).toContain('Ignored URLs saved.');
   });
 
   it('shows a disconnected-worker error and recovers on retry', async () => {

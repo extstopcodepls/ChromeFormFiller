@@ -145,6 +145,34 @@ describe('worker vault state', () => {
     expect(await dispatch(submission, sender)).toMatchObject({ ok: true, submissionPromptSeconds: 7 });
   });
 
+  it('uses the full document URL for ignore rules and restores capture when they are removed', async () => {
+    const origin = 'http://example.test';
+    const sender = { url: `${origin}/form?name=a+b#section`, tab: { id: 1, url: `${origin}/other` } as chrome.tabs.Tab };
+    const popup = { url: 'chrome-extension://test/popup.html' };
+    local.config = { enabledOrigins: [origin] };
+    const form = { origin, pathname: '/form', formId: '', formName: '', actionOrigin: origin, actionPath: '/submit', method: 'post', fingerprint: 'form' };
+    const capture: Message = { type: 'CAPTURE_FORM', requestId: 'capture', form: { form, fields: [], capturedAt: 1, revision: 1, completeness: 'complete' } };
+    const submit = { ...capture, type: 'SUBMISSION_OBSERVED' } as const;
+
+    const patterns = ['http://*/form?name=+*', 'http://*/form?name=*+b*#section'];
+    const update: Message = { type: 'SET_IGNORED_URLS', requestId: 'update', patterns, previousPatterns: [] };
+    expect(await dispatch(update, popup)).toMatchObject({ ok: true, ignoredUrlPatterns: patterns });
+    await dispatch(unlockMessage);
+    expect(await dispatch(capture, sender)).toMatchObject({ ok: false, error: 'Saving is disabled for this URL.' });
+    expect(await dispatch(submit, sender)).toEqual({ ok: true, requestId: 'capture', message: 'This URL is ignored.' });
+    expect(session.draftIds).toBeUndefined();
+    expect(await dispatch(capture, { ...sender, url: sender.url.replace('#section', '#other') })).toMatchObject({ ok: true, draftId: expect.any(String) });
+
+    const literalUrl = `${origin}/form?name=*`;
+    await dispatch({ type: 'IGNORE_CURRENT_URL', requestId: 'ignore' }, { ...sender, url: literalUrl });
+    const edited = [...patterns, `${origin}/form?name=\\*`];
+    expect(await dispatch({ type: 'LIST_IGNORED_URLS', requestId: 'list' }, popup)).toMatchObject({ ok: true, ignoredUrlPatterns: edited });
+    expect(await dispatch(capture, { ...sender, url: literalUrl })).toMatchObject({ ok: false });
+    expect(await dispatch(capture, { ...sender, url: literalUrl.replace('*', 'literal') })).toMatchObject({ ok: true });
+    expect(await dispatch({ ...update, patterns: [], previousPatterns: edited }, popup)).toMatchObject({ ok: true });
+    expect(await dispatch(submit, sender)).toMatchObject({ ok: true, draftId: expect.any(String) });
+  });
+
   it('keeps the first unlock when a status request overlaps its session write', async () => {
     const gate = deferred();
     sessionSet.mockImplementationOnce(async (values) => { await gate.promise; Object.assign(session, values); });

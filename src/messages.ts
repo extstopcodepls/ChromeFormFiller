@@ -1,5 +1,5 @@
 import type { FillingsBackup } from './backup';
-import type { CapturedField, FieldValue, FillResult, FormIdentity, FormSnapshot, MatchSummary, PendingDraft, SavedFilling, SiteStatus } from './types';
+import type { FieldValue, FillResult, FormIdentity, FormSnapshot, MatchField, MatchSummary, PendingDraft, SavedFilling, SiteStatus } from './types';
 
 export type Message =
   | { type: 'GET_SITE_STATUS'; requestId: string; tabUrl?: string }
@@ -11,7 +11,7 @@ export type Message =
   | { type: 'UNLOCK_VAULT'; requestId: string; passphrase: string }
   | { type: 'LOCK_VAULT'; requestId: string }
   | { type: 'SET_VAULT_LOCK_MINUTES'; requestId: string; minutes: number }
-  | { type: 'LIST_MATCHES'; requestId: string; form: FormIdentity; fields?: CapturedField[] }
+  | { type: 'LIST_MATCHES'; requestId: string; form: FormIdentity; fields?: MatchField[] }
   | { type: 'CAPTURE_FORM'; requestId: string; form: FormSnapshot; saveDraft?: boolean }
   | { type: 'SUBMISSION_OBSERVED'; requestId: string; form: FormSnapshot }
   | { type: 'GET_PENDING_SUBMISSION'; requestId: string; origin?: string }
@@ -26,7 +26,10 @@ export type Message =
   | { type: 'GET_DRAFT'; requestId: string; id: string }
   | { type: 'DISMISS_DRAFT'; requestId: string; id: string }
   | { type: 'IGNORE_FORM'; requestId: string; form: FormIdentity }
-  | { type: 'START_FILL'; requestId: string; id: string; form: FormIdentity; fields?: CapturedField[] }
+  | { type: 'IGNORE_CURRENT_URL'; requestId: string }
+  | { type: 'LIST_IGNORED_URLS'; requestId: string }
+  | { type: 'SET_IGNORED_URLS'; requestId: string; patterns: string[]; previousPatterns: string[] }
+  | { type: 'START_FILL'; requestId: string; id: string; form: FormIdentity; fields?: MatchField[] }
   | { type: 'CANCEL_FILL'; requestId: string; tabId?: number }
   | { type: 'OPEN_LIBRARY'; requestId: string; draftId?: string };
 
@@ -44,6 +47,8 @@ export type Response = {
   drafts?: PendingDraft[];
   draftId?: string;
   pendingForm?: FormIdentity;
+  ignoredUrlPatterns?: string[];
+  ignoredUrlSources?: string[];
   submissionPromptSeconds?: number;
   fill?: FillResult;
   message?: string;

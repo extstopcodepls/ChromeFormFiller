@@ -53,6 +53,8 @@ export interface CapturedField {
   waitAfterFillMs?: number;
 }
 
+export type MatchField = Pick<CapturedField, 'descriptor' | 'included'>;
+
 export interface FormIdentity {
   origin: string;
   pathname: string;
@@ -72,6 +74,11 @@ export interface FormSnapshot {
   capturedAt: number;
   revision: number;
   completeness: 'complete' | 'partial' | 'oversized';
+}
+
+export interface FormStructure {
+  form: FormIdentity;
+  fields: MatchField[];
 }
 
 export interface SavedFilling {

@@ -4,6 +4,7 @@ export interface Config { enabledOrigins: string[]; ignoredForms: string[]; debu
 const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: false };
 const VAULT_LOCK_MINUTES_KEY = 'vaultLockMinutes';
 const SUBMISSION_PROMPT_KEY = 'submissionPrompt';
+const IGNORED_URL_PATTERNS_KEY = 'ignoredUrlPatterns';
 export const MINUTE_MS = 60_000;
 export const DEFAULT_VAULT_LOCK_MINUTES = 8 * 60;
 export const DEFAULT_SUBMISSION_PROMPT_SECONDS = 3;
@@ -57,6 +58,8 @@ export async function clearSession(keys: string | string[]): Promise<void> { awa
 
 export async function getConfig(): Promise<Config> { return { ...defaultConfig, ...(await getLocal<Config>('config')) }; }
 export async function setConfig(config: Config): Promise<void> { await setLocal({ config }); }
+export async function getIgnoredUrlPatterns(): Promise<string[]> { return (await getLocal<string[]>(IGNORED_URL_PATTERNS_KEY)) ?? []; }
+export async function setIgnoredUrlPatterns(patterns: string[]): Promise<void> { await setLocal({ [IGNORED_URL_PATTERNS_KEY]: patterns }); }
 export async function getVaultMeta(): Promise<VaultMeta | undefined> { return getLocal<VaultMeta>('vaultMeta'); }
 export async function setVaultMeta(meta: VaultMeta): Promise<void> { await setLocal({ vaultMeta: meta }); }
 

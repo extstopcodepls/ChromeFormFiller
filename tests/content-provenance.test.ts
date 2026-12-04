@@ -60,6 +60,7 @@ describe('content script filling provenance', () => {
   let fillResponse: Record<string, unknown>;
   let draftNumber: number;
   let submissionPromptSeconds: number | undefined;
+  let receiveMessage: (message: unknown) => void;
 
   const find = (label: string) => root.all().find((node) => node.textContent === label);
   const click = (label: string) => { const button = find(label); expect(button, label).toBeDefined(); button!.listeners.get('click')!(); };
@@ -112,7 +113,7 @@ describe('content script filling provenance', () => {
     vi.stubGlobal('addEventListener', (type: string, listener: (event: unknown) => void) => listeners.set(type, listener));
     vi.stubGlobal('MutationObserver', class { observe() {} });
     vi.stubGlobal('chrome', {
-      runtime: { sendMessage, onMessage: { addListener: vi.fn() } },
+      runtime: { sendMessage, onMessage: { addListener: (listener: typeof receiveMessage) => { receiveMessage = listener; } } },
       storage: { local: { get: async () => ({}) } },
     });
     await import('../src/content');
@@ -120,6 +121,28 @@ describe('content script filling provenance', () => {
   });
 
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('hides manual save and leaves file submissions alone on ignored URLs', async () => {
+    const control = root.children[0];
+    const menuItem = (label: string) => control.all().find((node) => node.textContent === label);
+    control.all().find((node) => node.className === 'trigger')!.listeners.get('click')!();
+    await vi.waitFor(() => expect(control.all().some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
+    expect(menuItem('Save current filling')).toBeDefined();
+    expect(menuItem('Ignore this URL')).toBeDefined();
+
+    receiveMessage({ type: 'IGNORED_URLS_STATE', sources: ['^https://example\\.test/form$'] });
+    expect(menuItem('Save current filling')).toBeUndefined();
+    expect(menuItem('Saving is disabled for this URL.')).toBeDefined();
+    expect(messages('LIST_MATCHES')[0][0].fields[0]).not.toHaveProperty('value');
+    file.files = [{ name: 'local.pdf', size: 100, lastModified: 1 }];
+    const event = submitEvent();
+    listeners.get('submit')!(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(messages('SUBMISSION_OBSERVED')).toHaveLength(0);
+
+    receiveMessage({ type: 'IGNORED_URLS_STATE', sources: [] });
+    expect(menuItem('Save current filling')).toBeDefined();
+  });
 
   it('opens the floating filling preview at the top with actions above field descriptions', async () => {
     const control = root.children[0].all();

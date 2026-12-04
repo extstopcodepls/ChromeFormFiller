@@ -53,7 +53,7 @@ describe('matching regression coverage', () => {
     const trace = explainFieldMatch(savedField, currentFields);
     expect(trace.decision).toBe('missing');
     expect(trace.attempts).toEqual([expect.objectContaining({ strategy: 'name', compatibleMatches: 2, unique: false })]);
-    expect(matchesForSnapshot([{ ...saved, fields: [savedField] }], { form: { ...form, fingerprint: 'changed' }, fields: currentFields, capturedAt: 1, revision: 0, completeness: 'complete' })).toEqual([]);
+    expect(matchesForSnapshot([{ ...saved, fields: [savedField] }], { form: { ...form, fingerprint: 'changed' }, fields: currentFields })).toEqual([]);
   });
   it('keeps a saved filling when the page adds another eligible control', () => {
     const savedWithField = { ...saved, fields: [{ descriptor: { key: 'email|email|email|0', kind: 'email' as const, name: 'email', id: 'email', label: 'Email', index: 0, typeSignature: 'email|email|email' }, value: { tag: 'text' as const, value: 'saved@example.test' }, included: true }] };

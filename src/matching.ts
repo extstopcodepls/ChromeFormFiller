@@ -1,4 +1,4 @@
-import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldMatchStrategy, FormIdentity, FormSnapshot, SavedFilling } from './types';
+import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldMatchStrategy, FormIdentity, FormStructure, MatchField, SavedFilling } from './types';
 
 interface FieldCandidateSummary {
   fieldIndex: number;
@@ -106,12 +106,12 @@ function keyMatches(key: FieldMatchKey, descriptor: FieldDescriptor): boolean {
   return descriptor.index === key.value;
 }
 
-function candidateSummary(field: CapturedField, fieldIndex: number): FieldCandidateSummary {
+function candidateSummary(field: MatchField, fieldIndex: number): FieldCandidateSummary {
   const descriptor = field.descriptor;
   return { fieldIndex, kind: descriptor.kind, id: descriptor.id || '(none)', name: descriptor.name || '(none)', label: descriptor.label || '(none)', position: descriptor.index };
 }
 
-function fieldAttempts(saved: CapturedField, currentFields: CapturedField[]): { attempts: FieldKeyAttempt[]; candidateIndexes: number[] } {
+function fieldAttempts(saved: CapturedField, currentFields: MatchField[]): { attempts: FieldKeyAttempt[]; candidateIndexes: number[] } {
   const attempts = fieldMatchKeys(saved.descriptor).map((key): FieldKeyAttempt => {
     const indexes = currentFields.flatMap((candidate, index) => compatibleKind(saved.descriptor.kind, candidate.descriptor.kind)
       && optionCompatible(saved.descriptor, candidate.descriptor)
@@ -129,7 +129,7 @@ function fieldAttempts(saved: CapturedField, currentFields: CapturedField[]): { 
 }
 
 /** A value-free field explanation used by unit tests and debug logging. */
-export function explainFieldMatch(saved: CapturedField, currentFields: CapturedField[], savedFieldIndex = 0): FieldMatchTrace {
+export function explainFieldMatch(saved: CapturedField, currentFields: MatchField[], savedFieldIndex = 0): FieldMatchTrace {
   const { attempts } = fieldAttempts(saved, currentFields);
   const selectedAttempt = attempts.find((attempt) => attempt.unique);
   return {
@@ -146,7 +146,7 @@ export function explainFieldMatch(saved: CapturedField, currentFields: CapturedF
 }
 
 /** Require a one-to-one mapping built only from independent key searches. */
-function compatibleFieldStructure(saved: SavedFilling, current: FormSnapshot): boolean {
+function compatibleFieldStructure(saved: SavedFilling, current: FormStructure): boolean {
   const savedFields = saved.fields.filter((field) => field.included);
   if (!savedFields.length) return saved.fields.length === 0 && current.fields.length === 0;
   if (savedFields.length > current.fields.length) return false;
@@ -175,7 +175,7 @@ function comparison(valueA: string, valueB: string): 'match' | 'different' | 'un
 }
 
 /** A value-free explanation intended for opt-in diagnostic logging. */
-export function explainSnapshotMatch(saved: SavedFilling, current: FormSnapshot): SnapshotMatchTrace {
+export function explainSnapshotMatch(saved: SavedFilling, current: FormStructure): SnapshotMatchTrace {
   const samePosition = saved.form.formIndex !== undefined && current.form.formIndex !== undefined && saved.form.formIndex === current.form.formIndex;
   const metadataCompatible = sameFormMetadata(saved.form, current.form);
   const fingerprint = saved.form.fingerprint === current.form.fingerprint;
@@ -196,7 +196,7 @@ export function explainSnapshotMatch(saved: SavedFilling, current: FormSnapshot)
   };
 }
 
-export function matchesForSnapshot(entries: SavedFilling[], current: FormSnapshot): SavedFilling[] {
+export function matchesForSnapshot(entries: SavedFilling[], current: FormStructure): SavedFilling[] {
   return entries.filter((entry) => sameFormMetadata(entry.form, current.form) && compatibleFieldStructure(entry, current)).sort(byRecentUse);
 }
 
