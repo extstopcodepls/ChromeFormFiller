@@ -1,4 +1,4 @@
-import type { FillingsBackup } from './backup';
+import type { FillingsBackup, SharedFillings } from './backup';
 import type { FieldValue, FillResult, FormIdentity, FormSnapshot, MatchField, MatchSummary, PendingDraft, SavedFilling, SiteStatus } from './types';
 
 export type Message =
@@ -23,6 +23,8 @@ export type Message =
   | { type: 'LIST_LIBRARY'; requestId: string }
   | { type: 'EXPORT_BACKUP'; requestId: string }
   | { type: 'IMPORT_BACKUP'; requestId: string; json: string }
+  | { type: 'EXPORT_FILLINGS'; requestId: string; ids: string[] }
+  | { type: 'IMPORT_FILLINGS'; requestId: string; json: string }
   | { type: 'GET_DRAFT'; requestId: string; id: string }
   | { type: 'DISMISS_DRAFT'; requestId: string; id: string }
   | { type: 'IGNORE_FORM'; requestId: string; form: FormIdentity }
@@ -41,6 +43,7 @@ export type Response = {
   filling?: SavedFilling;
   fillings?: SavedFilling[];
   backup?: FillingsBackup;
+  sharedFillings?: SharedFillings;
   importedCount?: number;
   skippedCount?: number;
   draft?: PendingDraft;

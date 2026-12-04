@@ -7,6 +7,7 @@ import { createUnlockForm } from './unlock-form';
 
 const app = document.querySelector('#app')!; let entries: SavedFilling[] = []; let draft: PendingDraft | undefined; let unlocked = false;
 let libraryLoad = 0;
+const selectedIds = new Set<string>();
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; }
 function message(type: string, extra: Record<string, unknown> = {}): Promise<any> { return sendMessage<any>({ type, requestId: newRequestId(), ...extra } as any); }
 function show(text: string, kind = 'status'): HTMLElement { const node = el('div', kind, text); return node; }
@@ -16,28 +17,53 @@ function waitInput(value: number | undefined = 0, perField = false): { node: HTM
   const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(MAX_WAIT_AFTER_FILL_MS); input.step = '1'; input.value = hasValue ? String(value) : ''; input.placeholder = perField ? 'Use default' : '0'; input.ariaLabel = perField ? 'Wait after this field in milliseconds, blank uses default' : 'Default wait after each field in milliseconds';
   label.append(input, el('small', undefined, perField ? 'Leave blank to use the filling default.' : 'Applied after each included field is set and verified.')); return { node: label, read: () => { if (perField && input.value.trim() === '') return null; const parsed = Number(input.value); return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_WAIT_AFTER_FILL_MS ? parsed : 0; } };
 }
-function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); backup.updateControls(); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary()); app.append(page); }
-function createBackupControls(): { card: HTMLElement; updateControls: () => void } {
+function renderShell(): void {
+  const availableIds = new Set(entries.map((entry) => entry.id));
+  for (const id of selectedIds) if (!availableIds.has(id)) selectedIds.delete(id);
+  app.replaceChildren();
+  const page = el('main', 'page');
+  backup.updateControls();
+  sharing.updateControls();
+  page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary());
+  app.append(page);
+}
+function createTransferControls(kind: 'backup' | 'sharing'): { card: HTMLElement; updateControls: () => void } {
+  const shared = kind === 'sharing';
   const card = el('section', 'card');
-  const help = el('p', 'muted', 'The JSON file is unencrypted and may contain sensitive values and local file paths. Store it where you control access.');
-  const lockedHelp = el('p', 'muted', 'Unlock the vault to export or import a backup.');
+  const help = el('p', 'muted', shared
+    ? 'Select the fillings you want to share. Review their saved values before sharing the unencrypted JSON file.'
+    : 'The JSON file is unencrypted and may contain sensitive values and local file paths. Store it where you control access.');
+  const lockedHelp = el('p', 'muted', shared ? 'Unlock the vault to share or import fillings.' : 'Unlock the vault to export or import a backup.');
   const actions = el('div', 'row');
-  const exportButton = el('button', 'button', 'Export JSON');
-  const importButton = el('button', 'button', 'Import JSON');
+  const exportButton = el('button', 'button', shared ? 'Export selected' : 'Export JSON');
+  const importButton = el('button', 'button', shared ? 'Import shared fillings' : 'Import JSON');
+  const clearButton = shared ? el('button', 'button', 'Clear selection') : undefined;
   const picker = el('input');
   picker.type = 'file';
   picker.accept = '.json,application/json';
   picker.hidden = true;
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
-  actions.append(exportButton, importButton, picker);
-  card.append(el('h2', undefined, 'Backup'), help, lockedHelp, actions, feedback);
+  actions.append(exportButton);
+  if (clearButton) actions.append(clearButton);
+  actions.append(importButton, picker);
+  card.append(shared ? el('h3', undefined, 'Share fillings') : el('h2', undefined, 'Backup'), help, lockedHelp, actions, feedback);
 
   let busy = false;
   const updateControls = (): void => {
     lockedHelp.hidden = unlocked;
-    exportButton.disabled = importButton.disabled = !unlocked || busy;
+    importButton.disabled = !unlocked || busy;
+    exportButton.disabled = importButton.disabled || (shared && !selectedIds.size);
+    if (clearButton) {
+      exportButton.textContent = selectedIds.size ? `Export selected (${selectedIds.size})` : 'Export selected';
+      clearButton.disabled = !unlocked || !selectedIds.size;
+    }
   };
+  clearButton?.addEventListener('click', () => {
+    selectedIds.clear();
+    app.querySelectorAll<HTMLInputElement>('.share-selection').forEach((checkbox) => { checkbox.checked = false; });
+    updateControls();
+  });
   const run = async (label: string, operation: () => Promise<string>): Promise<void> => {
     busy = true;
     updateControls();
@@ -45,40 +71,45 @@ function createBackupControls(): { card: HTMLElement; updateControls: () => void
     try {
       feedback.textContent = await operation();
     } catch (error) {
-      feedback.textContent = error instanceof Error ? error.message : 'Could not complete the backup operation.';
+      feedback.textContent = error instanceof Error ? error.message : 'Could not complete the operation.';
     } finally {
       busy = false;
       updateControls();
     }
   };
-  exportButton.addEventListener('click', () => void run('Preparing backup…', async () => {
-    const response = await sendMessage({ type: 'EXPORT_BACKUP', requestId: newRequestId() });
+  exportButton.addEventListener('click', () => void run(shared ? 'Preparing selected fillings…' : 'Preparing backup…', async () => {
+    const requestId = newRequestId();
+    const response = await sendMessage(shared
+      ? { type: 'EXPORT_FILLINGS', requestId, ids: [...selectedIds] }
+      : { type: 'EXPORT_BACKUP', requestId });
     if (!response.ok) throw new Error(response.error);
-    if (!response.backup) throw new Error('Could not export the backup.');
-    const blob = new Blob([JSON.stringify(response.backup, null, 2)], { type: 'application/json' });
+    const file = shared ? response.sharedFillings : response.backup;
+    if (!file) throw new Error('Could not export the fillings.');
+    const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = el('a');
     link.href = url;
-    link.download = `form-filler-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `${file.format}-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return 'Backup download started.';
+    return shared ? 'Download started.' : 'Backup download started.';
   }));
   importButton.addEventListener('click', () => picker.click());
   picker.addEventListener('change', () => {
     const file = picker.files?.[0];
     picker.value = '';
     if (!file || busy || !unlocked) return;
-    void run('Importing backup…', async () => {
-      const response = await sendMessage({ type: 'IMPORT_BACKUP', requestId: newRequestId(), json: await file.text() });
+    void run(shared ? 'Importing shared fillings…' : 'Importing backup…', async () => {
+      const response = await sendMessage({ type: shared ? 'IMPORT_FILLINGS' : 'IMPORT_BACKUP', requestId: newRequestId(), json: await file.text() });
       if (!response.ok) throw new Error(response.error);
       await loadData();
-      return `Imported ${response.importedCount ?? 0}. Already present: ${response.skippedCount ?? 0}.`;
+      return `Imported ${response.importedCount ?? 0}. Skipped ${response.skippedCount ?? 0} already present.`;
     });
   });
   return { card, updateControls };
 }
-const backup = createBackupControls();
+const backup = createTransferControls('backup');
+const sharing = createTransferControls('sharing');
 function createSubmissionPromptForm(): HTMLFormElement {
   const form = el('form', 'stack');
   const showPrompt = el('input');
@@ -231,8 +262,84 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
   updateMoveButtons();
   editor.append(fields); const actions = el('div', 'row'); const save = el('button', 'button primary', 'Save changes'); save.addEventListener('click', () => { const fieldValues: Record<string, FieldValue> = {}; const fieldWaitAfterFillMs: Record<string, number | null> = {}; const excludedKeys: string[] = []; for (const field of fieldOrder) { fieldValues[field.descriptor.key] = values.get(field.descriptor.key)!(); fieldWaitAfterFillMs[field.descriptor.key] = fieldWaits.get(field.descriptor.key)!(); if (!included.get(field.descriptor.key)!.checked) excludedKeys.push(field.descriptor.key); } save.disabled = true; void message('UPDATE_FILLING', { id: entry.id, name: name.value, fieldValues, excludedKeys, fieldOrder: fieldOrder.map((field) => field.descriptor.key), waitAfterFillMs: delay.read() ?? 0, fieldWaitAfterFillMs }).then((response) => { if (response.ok) void loadData(); else { save.disabled = false; editor.append(show(response.error)); } }); }); const cancel = el('button', 'button', 'Cancel'); cancel.addEventListener('click', onCancel); actions.append(save, cancel); editor.append(actions); return editor;
 }
-function renderLibrary(): HTMLElement { const wrap = el('section'); let editingId: string | undefined; const header = el('div', 'row'); header.append(el('h2', undefined, 'Your fillings')); const search = document.createElement('input'); search.placeholder = 'Search by name, site, or path'; const render = (): void => renderEntries(wrap, search.value, editingId, (id) => { editingId = id; render(); }); search.addEventListener('input', () => { editingId = undefined; render(); }); header.append(search); const clear = el('button', 'button danger', 'Clear vault'); clear.addEventListener('click', () => { if (confirm('Delete every saved filling and lock the vault?')) void message('CLEAR_VAULT').then(() => { unlocked = false; entries = []; draft = undefined; renderShell(); }); }); header.append(clear); wrap.append(header); render(); return wrap; }
-function renderEntries(wrap: HTMLElement, query: string, editingId?: string, setEditing?: (id?: string) => void): void { wrap.querySelectorAll('.entry-card').forEach((node) => node.remove()); const normalized = query.toLowerCase(); const grouped = entries.filter((entry) => `${entry.name} ${entry.form.origin} ${entry.form.pathname}`.toLowerCase().includes(normalized)); if (!grouped.length) { wrap.append(el('div', 'card entry-card muted', entries.length ? 'No fillings match your search.' : 'No saved fillings yet.')); return; } for (const entry of grouped) { const card = el('article', 'card entry-card'); const layout = el('div', 'entry'); const copy = el('div'); copy.append(el('h3', undefined, entry.name), el('small', undefined, `${entry.form.origin}${entry.form.pathname} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`)); const actions = el('div', 'row'); const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit values'); edit.disabled = editingId === entry.id; edit.addEventListener('click', () => setEditing?.(entry.id)); const rename = el('button', 'button', 'Rename'); rename.addEventListener('click', () => { const name = prompt('New filling name', entry.name); if (name?.trim()) void message('UPDATE_FILLING', { id: entry.id, name: name.trim() }).then((response) => { if (response.ok) void loadData(); }); }); const remove = el('button', 'button danger', 'Delete'); remove.addEventListener('click', () => { if (confirm(`Delete “${entry.name}”?`)) void message('DELETE_FILLING', { id: entry.id }).then((response) => { if (response.ok) void loadData(); }); }); actions.append(edit, rename, remove); layout.append(copy, actions); card.append(layout); if (editingId === entry.id) card.append(renderEntryEditor(entry, () => setEditing?.(undefined))); wrap.append(card); } }
+function renderLibrary(): HTMLElement {
+  const wrap = el('section');
+  let editingId: string | undefined;
+  const header = el('div', 'row');
+  header.append(el('h2', undefined, 'Your fillings'));
+  const search = el('input');
+  search.placeholder = 'Search by name, site, or path';
+  const render = (): void => renderEntries(wrap, search.value, editingId, (id) => {
+    editingId = id;
+    render();
+  });
+  search.addEventListener('input', () => { editingId = undefined; render(); });
+  header.append(search);
+  const clear = el('button', 'button danger', 'Clear vault');
+  clear.addEventListener('click', () => {
+    if (confirm('Delete every saved filling and lock the vault?')) void message('CLEAR_VAULT').then(() => {
+      unlocked = false;
+      entries = [];
+      draft = undefined;
+      renderShell();
+    });
+  });
+  header.append(clear);
+  wrap.append(header, sharing.card);
+  render();
+  return wrap;
+}
+
+function renderEntries(wrap: HTMLElement, query: string, editingId: string | undefined, setEditing: (id?: string) => void): void {
+  wrap.querySelectorAll('.entry-card').forEach((node) => node.remove());
+  const normalized = query.toLowerCase();
+  const visible = entries.filter((entry) => `${entry.name} ${entry.form.origin} ${entry.form.pathname}`.toLowerCase().includes(normalized));
+  if (!visible.length) {
+    wrap.append(el('div', 'card entry-card muted', entries.length ? 'No fillings match your search.' : 'No saved fillings yet.'));
+    return;
+  }
+  for (const entry of visible) {
+    const card = el('article', 'card entry-card');
+    const layout = el('div', 'entry');
+    const copy = el('div');
+    const title = el('h3');
+    const label = el('label', 'row');
+    const select = el('input', 'share-selection');
+    select.type = 'checkbox';
+    select.checked = selectedIds.has(entry.id);
+    select.ariaLabel = `Select ${entry.name} for export`;
+    select.addEventListener('change', () => {
+      if (select.checked) selectedIds.add(entry.id);
+      else selectedIds.delete(entry.id);
+      sharing.updateControls();
+    });
+    label.append(select, entry.name);
+    title.append(label);
+    copy.append(title, el('small', undefined, `${entry.form.origin}${entry.form.pathname} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`));
+    const actions = el('div', 'row');
+    const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit values');
+    edit.disabled = editingId === entry.id;
+    edit.addEventListener('click', () => setEditing(entry.id));
+    const rename = el('button', 'button', 'Rename');
+    rename.addEventListener('click', () => {
+      const name = prompt('New filling name', entry.name);
+      if (name?.trim()) void message('UPDATE_FILLING', { id: entry.id, name: name.trim() }).then((response) => {
+        if (response.ok) void loadData();
+      });
+    });
+    const remove = el('button', 'button danger', 'Delete');
+    remove.addEventListener('click', () => {
+      if (confirm(`Delete “${entry.name}”?`)) void message('DELETE_FILLING', { id: entry.id }).then((response) => {
+        if (response.ok) void loadData();
+      });
+    });
+    actions.append(edit, rename, remove);
+    layout.append(copy, actions);
+    card.append(layout);
+    if (editingId === entry.id) card.append(renderEntryEditor(entry, () => setEditing()));
+    wrap.append(card);
+  }
+}
 async function loadData(): Promise<void> {
   const load = ++libraryLoad;
   const response = await message('LIST_LIBRARY');

@@ -7,6 +7,21 @@ export interface FillingsBackup {
   fillings: SavedFilling[];
 }
 
+export interface SharedFillings {
+  format: 'form-filler-shared-fillings';
+  version: 1;
+  fillings: SavedFilling[];
+}
+
+export function prepareSharedFilling(filling: SavedFilling): SavedFilling {
+  const fields = filling.fields.filter((field) => field.included).map((field): CapturedField => {
+    if (field.value.tag !== 'file') return field;
+    const files = field.value.files.map(({ name, size, lastModified }) => ({ name, size, lastModified }));
+    return { ...field, value: { tag: 'file', files }, unavailableReason: undefined };
+  });
+  return { ...filling, fields, lastUsedAt: undefined };
+}
+
 const valueTags: Record<ControlKind, FieldValue['tag']> = {
   text: 'text', search: 'text', email: 'text', url: 'text', tel: 'text', textarea: 'text', number: 'text',
   checkbox: 'boolean', radio: 'radio', 'select-one': 'options', 'select-multiple': 'options', range: 'text',
@@ -91,23 +106,31 @@ function isFilling(value: unknown): value is SavedFilling {
     && (value.lastUsedAt === undefined || isNonnegativeInteger(value.lastUsedAt)) && isWait(value.waitAfterFillMs);
 }
 
-export function parseBackup(json: string): SavedFilling[] {
+function parseFillings(json: string, format: string, label: string): SavedFilling[] {
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     throw new Error('The selected file is not valid JSON.');
   }
-  if (!isRecord(value) || value.format !== 'form-filler-backup' || value.version !== 1 || !Array.isArray(value.fillings)) {
-    throw new Error('The selected file is not a supported Form Filler backup.');
+  if (!isRecord(value) || value.format !== format || value.version !== 1 || !Array.isArray(value.fillings)) {
+    throw new Error(`The selected file is not a supported Form Filler ${label}.`);
   }
   const ids = new Set<string>();
   const fillings: SavedFilling[] = [];
   for (const [index, filling] of value.fillings.entries()) {
-    if (!isFilling(filling)) throw new Error(`Invalid filling at position ${index + 1} in the backup.`);
-    if (ids.has(filling.id)) throw new Error('The backup contains duplicate filling IDs.');
+    if (!isFilling(filling)) throw new Error(`Invalid filling at position ${index + 1} in the ${label}.`);
+    if (ids.has(filling.id)) throw new Error(`The ${label} contains duplicate filling IDs.`);
     ids.add(filling.id);
     fillings.push(filling);
   }
   return fillings;
+}
+
+export function parseBackup(json: string): SavedFilling[] {
+  return parseFillings(json, 'form-filler-backup', 'backup');
+}
+
+export function parseSharedFillings(json: string): SavedFilling[] {
+  return parseFillings(json, 'form-filler-shared-fillings', 'shared fillings file').map(prepareSharedFilling);
 }
