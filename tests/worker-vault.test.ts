@@ -44,7 +44,11 @@ describe('worker vault state', () => {
     createAlarm = vi.fn();
     vi.stubGlobal('chrome', {
       storage: {
-        local: { get: vi.fn(async (key) => ({ [key]: local[key] })), set: vi.fn(async (values) => { Object.assign(local, values); }) },
+        local: {
+          get: vi.fn(async (key) => ({ [key]: local[key] })),
+          set: vi.fn(async (values) => { Object.assign(local, values); }),
+          remove: vi.fn(async (key: string) => { delete local[key]; }),
+        },
         session: { get: vi.fn(async (key) => ({ [key]: session[key] })), set: sessionSet, clear: sessionClear, remove: vi.fn() },
       },
       runtime: {
@@ -68,6 +72,57 @@ describe('worker vault state', () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   const unlockMessage: Message = { type: 'UNLOCK_VAULT', requestId: 'unlock', passphrase: 'correct passphrase' };
+
+  it('exports saved fillings and merges a backup into the vault without overwriting existing IDs', async () => {
+    const exportBackup = { type: 'EXPORT_BACKUP', requestId: 'export' } as const;
+    expect(await dispatch(exportBackup, optionsPage)).toMatchObject({ ok: false });
+    await dispatch(unlockMessage);
+    expect(await dispatch(exportBackup, { url: 'https://example.test' })).toMatchObject({ ok: false });
+
+    const form = { origin: 'https://example.test', pathname: '/form', formId: '', formName: '', actionOrigin: 'https://example.test', actionPath: '/submit', method: 'POST', fingerprint: 'form' };
+    const field = {
+      descriptor: { key: 'name', kind: 'text', name: 'name', id: '', label: 'Name', index: 0 },
+      value: { tag: 'text', value: 'sample value' },
+      included: true,
+      waitAfterFillMs: 100,
+    } as const;
+    const capture: Message = { type: 'CAPTURE_FORM', requestId: 'capture', form: { form, fields: [field], capturedAt: Date.now(), revision: 1, completeness: 'complete' } };
+    const draft = await dispatch(capture);
+    if (!draft.ok) throw new Error(draft.error);
+    const saved = await dispatch({ type: 'SAVE_FILLING', requestId: 'save', draftId: draft.draftId, name: 'Original', waitAfterFillMs: 500 });
+    if (!saved.ok || !saved.filling) throw new Error('Could not save the test filling.');
+    await dispatch(capture);
+
+    const exported = await dispatch(exportBackup, optionsPage);
+    expect(exported).toEqual({ ok: true, requestId: 'export', backup: { format: 'form-filler-backup', version: 1, fillings: [saved.filling] } });
+    if (!exported.ok || !exported.backup) throw new Error('Could not export the test backup.');
+    const imported = { type: 'IMPORT_BACKUP', requestId: 'import', json: JSON.stringify(exported.backup) } as const;
+
+    await dispatch({ type: 'UPDATE_FILLING', requestId: 'rename', id: saved.filling.id, name: 'Renamed' });
+    expect(await dispatch(imported, optionsPage)).toMatchObject({ ok: true, importedCount: 0, skippedCount: 1 });
+    expect(await dispatch(exportBackup, optionsPage)).toMatchObject({ backup: { fillings: [{ name: 'Renamed' }] } });
+
+    await dispatch({ type: 'DELETE_FILLING', requestId: 'delete', id: saved.filling.id });
+    const results = await Promise.all([dispatch(imported, optionsPage), dispatch(imported, optionsPage)]);
+    expect(results).toEqual([
+      { ok: true, requestId: 'import', importedCount: 1, skippedCount: 0 },
+      { ok: true, requestId: 'import', importedCount: 0, skippedCount: 1 },
+    ]);
+    expect(await dispatch(exportBackup, optionsPage)).toEqual(exported);
+    expect(JSON.stringify(local)).not.toContain('sample value');
+  });
+
+  it('rejects a malformed backup before storing any fillings', async () => {
+    await dispatch(unlockMessage);
+    const validFilling = {
+      id: 'first', name: 'First filling', schemaVersion: 1, fields: [], createdAt: 0, updatedAt: 0,
+      form: { origin: 'https://example.test', pathname: '/', formId: '', formName: '', actionOrigin: 'https://example.test', actionPath: '/', method: 'POST', fingerprint: 'form' },
+    };
+    const json = JSON.stringify({ format: 'form-filler-backup', version: 1, fillings: [validFilling, { ...validFilling, id: 'second', fields: [{ value: null }] }] });
+    expect(await dispatch({ type: 'IMPORT_BACKUP', requestId: 'invalid-import', json }, optionsPage)).toMatchObject({ ok: false, error: 'Invalid filling at position 2 in the backup.' });
+    expect(local.entryIds).toBeUndefined();
+    expect(local['entry:first']).toBeUndefined();
+  });
 
   it('keeps drafts reviewable with prompts off and uses the saved duration when enabled', async () => {
     const origin = 'https://example.test';

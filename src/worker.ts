@@ -1,11 +1,12 @@
+import { parseBackup, valueMatchesKind } from './backup';
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
-import { deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getSession, getSubmissionPromptSettings, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
+import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getSession, getSubmissionPromptSettings, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
 import { captureFilePaths, replay, safeDebugReason } from './replay';
-import type { FieldValue, FormSnapshot, PendingDraft, SavedFilling, SiteStatus } from './types';
+import type { FormSnapshot, PendingDraft, SavedFilling, SiteStatus } from './types';
 
 const SESSION_KEY = 'sessionDataKey';
 const ACTIVITY_KEY = 'activityAt';
@@ -15,6 +16,7 @@ const MAX_CAPTURE = 1024 * 1024;
 const PENDING_ENABLE_KEY = 'pendingEnableOrigin';
 let dataKey: Uint8Array | undefined;
 let vaultStateQueue: Promise<unknown> = Promise.resolve();
+let entryQueue: Promise<unknown> = Promise.resolve();
 const cancelTabs = new Set<number>();
 const queues = new Map<number, Promise<unknown>>();
 const originRegistrations = new Map<string, Promise<void>>();
@@ -26,13 +28,6 @@ function originFromUrl(url?: string): string | undefined {
 function permissionPattern(origin: string): string { const parsed = new URL(origin); return `${parsed.protocol}//${parsed.hostname}/*`; }
 function formKey(form: FormSnapshot['form']): string { return `${form.origin}|${form.pathname}|${form.formId}|${form.formName}|${form.formIndex ?? ''}|${form.fingerprint}`; }
 function fieldSummary(field: SavedFilling['fields'][number]): string { const value = field.value; if (value.tag === 'file') return value.files.map((file) => file.name).join(', ') || '(empty file selection)'; if (value.tag === 'options') return value.values.join(', ') || '(empty selection)'; if (value.tag === 'boolean') return String(value.value); if (value.tag === 'radio') return value.value ?? '(none selected)'; return value.value || '(empty)'; }
-function valueMatchesKind(kind: SavedFilling['fields'][number]['descriptor']['kind'], value: FieldValue): boolean {
-  if (kind === 'checkbox') return value.tag === 'boolean';
-  if (kind === 'radio') return value.tag === 'radio';
-  if (kind === 'select-one' || kind === 'select-multiple') return value.tag === 'options';
-  if (kind === 'file') return value.tag === 'file';
-  return value.tag === 'text';
-}
 function fieldWithWait(field: SavedFilling['fields'][number], waits: Record<string, number | null> | undefined): SavedFilling['fields'][number] {
   if (!waits || !Object.prototype.hasOwnProperty.call(waits, field.descriptor.key)) return field;
   const waitAfterFillMs = normalizeWaitAfterFillOverrideMs(waits[field.descriptor.key]);
@@ -45,6 +40,11 @@ async function enabled(origin: string): Promise<boolean> { return (await getConf
 function withVaultState<T>(operation: () => Promise<T>): Promise<T> {
   const current = vaultStateQueue.then(operation);
   vaultStateQueue = current.catch(() => undefined);
+  return current;
+}
+function withEntries<T>(operation: () => Promise<T>): Promise<T> {
+  const current = entryQueue.then(operation);
+  entryQueue = current.catch(() => undefined);
   return current;
 }
 async function prepareUnlock(passphrase: string, timeoutMs: number): Promise<{ raw: Uint8Array; meta?: VaultMeta }> {
@@ -80,10 +80,27 @@ async function scheduleVaultLock(deadline: number): Promise<void> {
   }
 }
 async function unlocked(): Promise<boolean> { return withVaultState(unlockedNow); }
-async function requireKey(): Promise<Uint8Array> { return withVaultState(async () => { if (!(await unlockedNow()) || !dataKey) throw new Error('Unlock the vault to save or fill.'); await setSession({ [ACTIVITY_KEY]: Date.now() }); return dataKey; }); }
-async function allEntries(key: Uint8Array): Promise<SavedFilling[]> {
-  const ids = await getEntryIds(); const entries: SavedFilling[] = [];
-  for (const id of ids) { const envelope = await getEntryEnvelope(id); if (!envelope) continue; try { entries.push(await decryptRecord<SavedFilling>(key, envelope)); } catch { /* Corrupt records are skipped and remain recoverable for deletion. */ } }
+async function requireKey(): Promise<Uint8Array> { return withVaultState(requireKeyNow); }
+async function requireKeyNow(): Promise<Uint8Array> {
+  if (!(await unlockedNow()) || !dataKey) throw new Error('Unlock the vault to save or fill.');
+  await setSession({ [ACTIVITY_KEY]: Date.now() });
+  return dataKey;
+}
+async function allEntries(key: Uint8Array, strict = false): Promise<SavedFilling[]> {
+  const ids = await getEntryIds();
+  const entries: SavedFilling[] = [];
+  for (const id of ids) {
+    const envelope = await getEntryEnvelope(id);
+    if (!envelope) {
+      if (strict) throw new Error('Could not export the backup because a saved filling could not be read.');
+      continue;
+    }
+    try {
+      entries.push(await decryptRecord<SavedFilling>(key, envelope));
+    } catch {
+      if (strict) throw new Error('Could not export the backup because a saved filling could not be read.');
+    }
+  }
   return entries;
 }
 async function pendingDrafts(key: Uint8Array): Promise<PendingDraft[]> {
@@ -254,6 +271,28 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   if (message.type === 'LOCK_VAULT') { await lockVault(); return { ok: true, message: 'Vault locked.' }; }
   if (message.type === 'OPEN_LIBRARY') { await chrome.tabs.create({ url: chrome.runtime.getURL(`library.html${message.draftId ? `?draft=${encodeURIComponent(message.draftId)}` : ''}`) }); return { ok: true, requestId: message.requestId }; }
   if (message.type === 'CANCEL_FILL') { if (message.tabId !== undefined) cancelTabs.add(message.tabId); return { ok: true, requestId: message.requestId }; }
+  if (message.type === 'EXPORT_BACKUP' || message.type === 'IMPORT_BACKUP') {
+    if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) {
+      throw new Error('Manage backups from the saved fillings page.');
+    }
+    return withVaultState(async () => {
+      const key = await requireKeyNow();
+      if (message.type === 'EXPORT_BACKUP') {
+        const fillings = await allEntries(key, true);
+        return { ok: true, requestId: message.requestId, backup: { format: 'form-filler-backup', version: 1, fillings } };
+      }
+      const fillings = parseBackup(message.json);
+      const ids = await getEntryIds();
+      const existing = new Set(ids);
+      const additions = fillings.filter((filling) => !existing.has(filling.id));
+      if (additions.length > 0) {
+        const envelopes: Envelope[] = [];
+        for (const filling of additions) envelopes.push(await encryptRecord(key, filling));
+        await addEntryEnvelopes(envelopes, ids);
+      }
+      return { ok: true, requestId: message.requestId, importedCount: additions.length, skippedCount: fillings.length - additions.length };
+    });
+  }
   const key = await requireKey();
   if (message.type === 'GET_PENDING_SUBMISSION') {
     const prompt = await getSubmissionPromptSettings();
@@ -289,7 +328,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     if (message.filling) throw new Error('Direct filling payloads are not accepted. Save a reviewed draft instead.');
     const now = Date.now(); const filling: SavedFilling = { id: crypto.randomUUID(), schemaVersion: 1, name: message.name?.trim() || suggestedName(draft!.form, draft!.fields.length), form: draft!.form, fields: draft!.fields.map((field) => fieldWithWait({ ...field, included: !(message.excludedKeys ?? []).includes(field.descriptor.key) && field.included }, message.fieldWaitAfterFillMs)), createdAt: now, updatedAt: now, waitAfterFillMs: normalizeWaitAfterFillMs(message.waitAfterFillMs) };
     if (!filling.name) throw new Error('Enter a name.');
-    await setEntryEnvelope(filling.id, await encryptRecord(key, filling)); const ids = await getEntryIds(); if (!ids.includes(filling.id)) await setEntryIds([filling.id, ...ids]);
+    await addEntryEnvelopes([await encryptRecord(key, filling)], await getEntryIds());
     if (draft?.sourceTabId !== undefined) await chrome.action.setBadgeText({ tabId: draft.sourceTabId, text: '' });
     if (message.draftId) { await deleteDraftEnvelope(message.draftId); await setDraftIds((await getDraftIds()).filter((id) => id !== message.draftId)); }
     return { ok: true, requestId: message.requestId, filling };
@@ -311,7 +350,13 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     const entry = (current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form)).find((item) => item.id === message.id);
     if (!entry) throw new Error('Saved filling does not match this form.');
     const fill = await withTabQueue(tabId, () => cdpReplay(tabId, entry, message.form));
-    await setEntryEnvelope(entry.id, await encryptRecord(key, { ...entry, lastUsedAt: Date.now() }));
+    await withEntries(async () => {
+      if (dataKey !== key) return;
+      const envelope = await getEntryEnvelope(entry.id);
+      if (!envelope) return;
+      const current = await decryptRecord<SavedFilling>(key, envelope);
+      await setEntryEnvelope(entry.id, await encryptRecord(key, { ...current, lastUsedAt: Date.now() }));
+    });
     return { ok: true, requestId: message.requestId, fill };
   }
   throw new Error('Unsupported operation.');
@@ -319,8 +364,22 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
 
 async function lockVault(): Promise<void> { return withVaultState(lockVaultNow); }
 async function lockVaultNow(): Promise<void> { dataKey = undefined; await chrome.storage.session.clear(); await broadcast({ type: 'VAULT_STATE', unlocked: false }); }
+function dispatch(message: Message, sender: chrome.runtime.MessageSender): Promise<Response> {
+  switch (message.type) {
+    case 'SAVE_FILLING':
+    case 'UPDATE_FILLING':
+    case 'DELETE_FILLING':
+    case 'DELETE_SITE_FILLINGS':
+    case 'CLEAR_VAULT':
+    case 'EXPORT_BACKUP':
+    case 'IMPORT_BACKUP':
+      return withEntries(() => handle(message, sender));
+    default:
+      return handle(message, sender);
+  }
+}
 function installListeners(): void {
-  chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => { if (!isMessage(raw)) { sendResponse({ ok: false, error: 'Invalid message.' }); return false; } void handle(raw, sender).then((response) => sendResponse(response)).catch((error) => sendResponse({ ok: false, requestId: raw.requestId, error: error instanceof Error ? error.message : 'Operation failed.' })); return true; });
+  chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => { if (!isMessage(raw)) { sendResponse({ ok: false, error: 'Invalid message.' }); return false; } void dispatch(raw, sender).then((response) => sendResponse(response)).catch((error) => sendResponse({ ok: false, requestId: raw.requestId, error: error instanceof Error ? error.message : 'Operation failed.' })); return true; });
   chrome.runtime.onStartup.addListener(() => { void reconcile(); }); chrome.runtime.onInstalled.addListener(() => { void reconcile(); });
   chrome.permissions.onAdded.addListener((permissions) => { void finishPendingEnable(permissions.origins ?? []); });
   chrome.permissions.onRemoved.addListener((permissions) => { for (const removedPattern of permissions.origins ?? []) { void (async () => { const config = await getConfig(); const removed = config.enabledOrigins.filter((item) => permissionPattern(item) === removedPattern); config.enabledOrigins = config.enabledOrigins.filter((item) => !removed.includes(item)); await setConfig(config); for (const origin of removed) await unregisterOrigin(origin); })(); } });

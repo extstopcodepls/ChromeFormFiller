@@ -16,7 +16,69 @@ function waitInput(value: number | undefined = 0, perField = false): { node: HTM
   const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(MAX_WAIT_AFTER_FILL_MS); input.step = '1'; input.value = hasValue ? String(value) : ''; input.placeholder = perField ? 'Use default' : '0'; input.ariaLabel = perField ? 'Wait after this field in milliseconds, blank uses default' : 'Default wait after each field in milliseconds';
   label.append(input, el('small', undefined, perField ? 'Leave blank to use the filling default.' : 'Applied after each included field is set and verified.')); return { node: label, read: () => { if (perField && input.value.trim() === '') return null; const parsed = Number(input.value); return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_WAIT_AFTER_FILL_MS ? parsed : 0; } };
 }
-function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), settings, renderDraft(), renderLibrary()); app.append(page); }
+function renderShell(): void { app.replaceChildren(); const page = el('main', 'page'); backup.updateControls(); page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary()); app.append(page); }
+function createBackupControls(): { card: HTMLElement; updateControls: () => void } {
+  const card = el('section', 'card');
+  const help = el('p', 'muted', 'The JSON file is unencrypted and may contain sensitive values and local file paths. Store it where you control access.');
+  const lockedHelp = el('p', 'muted', 'Unlock the vault to export or import a backup.');
+  const actions = el('div', 'row');
+  const exportButton = el('button', 'button', 'Export JSON');
+  const importButton = el('button', 'button', 'Import JSON');
+  const picker = el('input');
+  picker.type = 'file';
+  picker.accept = '.json,application/json';
+  picker.hidden = true;
+  const feedback = el('div', 'small');
+  feedback.setAttribute('role', 'status');
+  actions.append(exportButton, importButton, picker);
+  card.append(el('h2', undefined, 'Backup'), help, lockedHelp, actions, feedback);
+
+  let busy = false;
+  const updateControls = (): void => {
+    lockedHelp.hidden = unlocked;
+    exportButton.disabled = importButton.disabled = !unlocked || busy;
+  };
+  const run = async (label: string, operation: () => Promise<string>): Promise<void> => {
+    busy = true;
+    updateControls();
+    feedback.textContent = label;
+    try {
+      feedback.textContent = await operation();
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : 'Could not complete the backup operation.';
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  };
+  exportButton.addEventListener('click', () => void run('Preparing backup…', async () => {
+    const response = await sendMessage({ type: 'EXPORT_BACKUP', requestId: newRequestId() });
+    if (!response.ok) throw new Error(response.error);
+    if (!response.backup) throw new Error('Could not export the backup.');
+    const blob = new Blob([JSON.stringify(response.backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = el('a');
+    link.href = url;
+    link.download = `form-filler-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return 'Backup download started.';
+  }));
+  importButton.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', () => {
+    const file = picker.files?.[0];
+    picker.value = '';
+    if (!file || busy || !unlocked) return;
+    void run('Importing backup…', async () => {
+      const response = await sendMessage({ type: 'IMPORT_BACKUP', requestId: newRequestId(), json: await file.text() });
+      if (!response.ok) throw new Error(response.error);
+      await loadData();
+      return `Imported ${response.importedCount ?? 0}. Already present: ${response.skippedCount ?? 0}.`;
+    });
+  });
+  return { card, updateControls };
+}
+const backup = createBackupControls();
 function createSubmissionPromptForm(): HTMLFormElement {
   const form = el('form', 'stack');
   const showPrompt = el('input');

@@ -1,5 +1,4 @@
 import type { Envelope, VaultMeta } from './crypto';
-import type { PendingDraft, SavedFilling } from './types';
 
 export interface Config { enabledOrigins: string[]; ignoredForms: string[]; debug: boolean; }
 const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: false };
@@ -66,6 +65,13 @@ export async function setEntryIds(ids: string[]): Promise<void> { await setLocal
 export async function getEntryEnvelope(id: string): Promise<Envelope | undefined> { return getLocal<Envelope>(`entry:${id}`); }
 export async function setEntryEnvelope(id: string, envelope: Envelope): Promise<void> { await setLocal({ [`entry:${id}`]: envelope }); }
 export async function deleteEntryEnvelope(id: string): Promise<void> { await removeLocal(`entry:${id}`); }
+export async function addEntryEnvelopes(entries: Envelope[], existingIds: string[]): Promise<void> {
+  const values: Record<string, unknown> = {
+    entryIds: [...entries.map((entry) => entry.recordId), ...existingIds],
+  };
+  for (const entry of entries) values[`entry:${entry.recordId}`] = entry;
+  await setLocal(values);
+}
 
 export async function getDraftIds(): Promise<string[]> { return (await getSession<string[]>('draftIds')) ?? []; }
 export async function setDraftIds(ids: string[]): Promise<void> { await setSession({ draftIds: ids }); }

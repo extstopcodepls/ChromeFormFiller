@@ -1,3 +1,4 @@
+import type { FillingsBackup } from './backup';
 import type { CapturedField, FieldValue, FillResult, FormIdentity, FormSnapshot, MatchSummary, PendingDraft, SavedFilling, SiteStatus } from './types';
 
 export type Message =
@@ -20,6 +21,8 @@ export type Message =
   | { type: 'DELETE_SITE_FILLINGS'; requestId: string; origin: string }
   | { type: 'CLEAR_VAULT'; requestId: string }
   | { type: 'LIST_LIBRARY'; requestId: string }
+  | { type: 'EXPORT_BACKUP'; requestId: string }
+  | { type: 'IMPORT_BACKUP'; requestId: string; json: string }
   | { type: 'GET_DRAFT'; requestId: string; id: string }
   | { type: 'DISMISS_DRAFT'; requestId: string; id: string }
   | { type: 'IGNORE_FORM'; requestId: string; form: FormIdentity }
@@ -34,6 +37,9 @@ export type Response = {
   matches?: MatchSummary[];
   filling?: SavedFilling;
   fillings?: SavedFilling[];
+  backup?: FillingsBackup;
+  importedCount?: number;
+  skippedCount?: number;
   draft?: PendingDraft;
   drafts?: PendingDraft[];
   draftId?: string;
