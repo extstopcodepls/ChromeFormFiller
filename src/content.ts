@@ -15,6 +15,7 @@ window.__formFillerLoaded = true;
 const sensitiveWords = /password|passwd|passcode|secret|token|otp|one.?time|verification|auth.?code|cvv|cvc|security.?code|card.?number|cc.?number|iban|ssn|social.?security/i;
 const excludedTypes = new Set(['hidden', 'submit', 'reset', 'button', 'image', 'password']);
 let vaultUnlocked = false;
+let siteEnabled: boolean | undefined;
 let debugEnabled = false;
 let revision = 0;
 let closeActiveSubmissionPrompt: (() => void) | undefined;
@@ -267,8 +268,8 @@ function showFillResult(controller: FormController, fillResult: FillResult): voi
 }
 function formatDate(timestamp?: number): string { return timestamp ? new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'never used'; }
 function currentSummary(field: CapturedField): string { const value = field.value; if (value.tag === 'file') return value.files.map((file) => file.name).join(', ') || '(empty file selection)'; if (value.tag === 'options') return value.values.join(', ') || '(empty selection)'; if (value.tag === 'boolean') return String(value.value); if (value.tag === 'radio') return value.value ?? '(none selected)'; return value.value || '(empty)'; }
-function isCaptureIgnored(): boolean {
-  return ignoredUrlMatchers?.some((matcher) => matcher.test(location.href)) ?? false;
+function isCaptureIgnored(url = location.href): boolean {
+  return ignoredUrlMatchers?.some((matcher) => matcher.test(url)) ?? false;
 }
 function updateIgnoredUrls(sources: string[]): void {
   ignoredUrlMatchers = sources.map((source) => new RegExp(source));
@@ -368,12 +369,12 @@ function createSubmissionPrompt(draftId: string, form: FormIdentity, seconds: nu
   closeActiveSubmissionPrompt = finish;
   actions.append(review, ignore, dismiss, never); card.append(heading, notice, actions); shadow.append(style, card); document.documentElement.append(host);
 }
-async function showPendingSubmissionPrompt(attempt = 0): Promise<void> {
-  if (!vaultUnlocked || isCaptureIgnored() || closeActiveSubmissionPrompt) return;
+async function showPendingSubmissionPrompt(retries = 10): Promise<void> {
+  if (!siteEnabled || !vaultUnlocked || isCaptureIgnored() || closeActiveSubmissionPrompt) return;
   const response = await request<Response>({ type: 'GET_PENDING_SUBMISSION', requestId: newRequestId(), origin: location.origin });
   if (!response.ok || response.submissionPromptSeconds === undefined) return;
   if (response.draftId && response.pendingForm) createSubmissionPrompt(response.draftId, response.pendingForm, response.submissionPromptSeconds);
-  else if (attempt < 10) window.setTimeout(() => { void showPendingSubmissionPrompt(attempt + 1); }, 200);
+  else if (retries > 0) window.setTimeout(() => { void showPendingSubmissionPrompt(retries - 1); }, 200);
 }
 function escapeHtml(text: string): string { return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }
 async function refreshMatches(controller: FormController): Promise<void> { if (!vaultUnlocked) { controller.matches = []; renderMenu(controller); return; } const current = formStructure(controller.form); debugLog('matches.requested', { form: { index: current.form.formIndex, id: current.form.formId || '(none)', name: current.form.formName || '(none)', pathname: current.form.pathname, fingerprint: current.form.fingerprint }, controls: controlsFor(controller.form).map(controlTrace), serializedFields: current.fields.map(fieldTrace) }); const response = await request<any>({ type: 'LIST_MATCHES', requestId: newRequestId(), form: current.form, fields: current.fields }); if (!vaultUnlocked) return; if (response.ok) { controller.matches = response.matches ?? []; debugLog('matches.listed', { formIndex: current.form.formIndex, fingerprint: current.form.fingerprint, count: controller.matches.length, matches: controller.matches.map((match) => ({ id: match.id, name: match.name, fieldCount: match.fieldCount })) }); renderMenu(controller); } else debugLog('matches.error', { formIndex: current.form.formIndex, message: response.error }); }
@@ -462,9 +463,8 @@ function buildController(form: HTMLFormElement): FormController {
   position(controller); renderMenu(controller); return controller;
 }
 function discover(): void { for (const form of Array.from(document.forms)) if (!controllers.has(form)) controllers.set(form, buildController(form)); for (const [form, controller] of controllers) if (!document.contains(form)) { controller.host.remove(); controllers.delete(form); } for (const controller of controllers.values()) position(controller); }
-function handleSubmit(event: Event): void {
-  const form = event.target instanceof HTMLFormElement ? event.target : undefined;
-  if (!form || !ignoredUrlMatchers || isCaptureIgnored()) return;
+function prepareSubmission(form: HTMLFormElement) {
+  if (!siteEnabled || isCaptureIgnored()) return;
   const controller = controllers.get(form);
   if (!vaultUnlocked) { debugLog('submission.ignored', { reason: 'vault-locked' }); if (controller) setStatus(controller, 'Unlock the vault before submitting to enable save offers.'); return; }
   let captured = snapshot(form);
@@ -485,14 +485,51 @@ function handleSubmit(event: Event): void {
     });
   };
   const hasFiles = captured.fields.some((field) => field.value.tag === 'file' && field.value.files.length > 0);
-  if (delaySubmission(event, form, observe, (outcome) => debugLog('submission.resumed', { outcome }), hasFiles || !!fillFinished)) return;
-  void observe();
+  return { observe, shouldDelay: hasFiles || !!fillFinished };
+}
+function handleSubmit(event: Event, initialized: Promise<void>): void {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  const onResume = (outcome: string) => debugLog('submission.resumed', { outcome });
+  if (siteEnabled === undefined) {
+    // Keep the form in place until the ignore rules and vault state are known.
+    const submittedUrl = location.href;
+    delaySubmission(event, form, async () => {
+      await initialized;
+      if (form.isConnected && !isCaptureIgnored(submittedUrl)) await prepareSubmission(form)?.observe();
+    }, onResume);
+    return;
+  }
+  const submission = prepareSubmission(form);
+  if (!submission || delaySubmission(event, form, submission.observe, onResume, submission.shouldDelay)) return;
+  void submission.observe();
 }
 async function boot(): Promise<void> {
   let receivedVaultState = false;
-  chrome.runtime.onMessage.addListener((message) => { if (message?.type === 'IGNORED_URLS_STATE') { updateIgnoredUrls(message.sources); return; } if (message?.type === 'DEBUG_STATE') { debugEnabled = !!message.enabled; debugLog('debug.enabled', { enabled: debugEnabled }); return; } if (message?.type === 'VAULT_STATE') { receivedVaultState = true; vaultUnlocked = !!message.unlocked; debugLog('vault.state', { unlocked: vaultUnlocked }); for (const controller of controllers.values()) { controller.matches = []; renderMenu(controller); setStatus(controller, vaultUnlocked ? 'Vault unlocked.' : 'Vault locked.'); if (vaultUnlocked) void refreshMatches(controller); } } });
-  document.addEventListener('submit', handleSubmit, true);
-  const initial = await request<Response>({ type: 'GET_SITE_STATUS', requestId: newRequestId() }); if (!initial.ok || !initial.status?.enabled) return; if (!ignoredUrlMatchers) updateIgnoredUrls(initial.ignoredUrlSources ?? []); if (!receivedVaultState) vaultUnlocked = !!initial.status.unlocked; debugEnabled = !!initial.status.debug; debugLog('boot', { origin: location.origin, formCount: document.forms.length, vaultUnlocked }); discover(); void showPendingSubmissionPrompt();
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === 'SUBMISSION_DRAFT_READY') { void showPendingSubmissionPrompt(0); return; }
+    if (message?.type === 'IGNORED_URLS_STATE') {
+      const wasIgnored = isCaptureIgnored();
+      updateIgnoredUrls(message.sources);
+      if (wasIgnored && !isCaptureIgnored()) void showPendingSubmissionPrompt(0);
+      return;
+    }
+    if (message?.type === 'DEBUG_STATE') { debugEnabled = !!message.enabled; debugLog('debug.enabled', { enabled: debugEnabled }); return; }
+    if (message?.type === 'VAULT_STATE') { receivedVaultState = true; vaultUnlocked = !!message.unlocked; debugLog('vault.state', { unlocked: vaultUnlocked }); for (const controller of controllers.values()) { controller.matches = []; renderMenu(controller); setStatus(controller, vaultUnlocked ? 'Vault unlocked.' : 'Vault locked.'); if (vaultUnlocked) void refreshMatches(controller); } }
+  });
+  const initialized = request<Response>({ type: 'GET_SITE_STATUS', requestId: newRequestId() }).then((initial) => {
+    siteEnabled = !!(initial.ok && initial.status?.enabled);
+    if (!initial.ok || !initial.status?.enabled) return;
+    if (!ignoredUrlMatchers) updateIgnoredUrls(initial.ignoredUrlSources ?? []);
+    if (!receivedVaultState) vaultUnlocked = !!initial.status.unlocked;
+    debugEnabled = !!initial.status.debug;
+  });
+  document.addEventListener('submit', (event) => handleSubmit(event, initialized), true);
+  await initialized;
+  if (!siteEnabled) return;
+  debugLog('boot', { origin: location.origin, formCount: document.forms.length, vaultUnlocked });
+  discover();
+  void showPendingSubmissionPrompt();
   const observer = new MutationObserver(() => { window.clearTimeout((observer as any)._timer); (observer as any)._timer = window.setTimeout(discover, 150); }); observer.observe(document.documentElement, { childList: true, subtree: true });
   addEventListener('scroll', () => { for (const controller of controllers.values()) position(controller); }, { passive: true }); addEventListener('resize', () => { for (const controller of controllers.values()) position(controller); });
   document.addEventListener('input', handleEdit, true); document.addEventListener('change', handleEdit, true);

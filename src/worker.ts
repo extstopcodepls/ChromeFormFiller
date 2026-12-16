@@ -340,9 +340,12 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   const key = await requireKey();
   if (message.type === 'GET_PENDING_SUBMISSION') {
     const prompt = await getSubmissionPromptSettings();
-    if (!prompt.enabled || await isIgnoredUrl(pageUrl)) return { ok: true, requestId: message.requestId };
-    const draft = await pendingSubmissionForTab(key, tabId, message.origin ?? senderOrigin);
-    return { ok: true, requestId: message.requestId, draftId: draft?.id, pendingForm: draft?.form, submissionPromptSeconds: prompt.seconds };
+    if (!prompt.enabled) return { ok: true, requestId: message.requestId };
+    return withEntries(async () => {
+      if (await isIgnoredUrl(pageUrl)) return { ok: true, requestId: message.requestId };
+      const draft = await pendingSubmissionForTab(key, tabId, message.origin ?? senderOrigin);
+      return { ok: true, requestId: message.requestId, draftId: draft?.id, pendingForm: draft?.form, submissionPromptSeconds: prompt.seconds };
+    });
   }
   if (message.type === 'LIST_MATCHES') { if (sender.tab && (senderOrigin !== message.form.origin || !(await enabled(message.form.origin)))) throw new Error('This site is not authorized.'); const candidates = await allEntries(key); const current = message.fields ? { form: message.form, fields: message.fields } : undefined; const matches = current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form); if (current) { for (const candidate of candidates) await debugLog('match.candidate', { tabId, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) }); } await debugLog('matches.listed', { tabId, formIndex: message.form.formIndex, fingerprint: message.form.fingerprint, candidateCount: candidates.length, count: matches.length, matchedEntryIds: matches.map((entry) => entry.id) }); return { ok: true, requestId: message.requestId, matches: matches.map((entry) => ({ id: entry.id, name: entry.name, lastUsedAt: entry.lastUsedAt, updatedAt: entry.updatedAt, fieldCount: entry.fields.filter((field) => field.included).length, preview: entry.fields.filter((field) => field.included).map((field) => ({ key: field.descriptor.key, label: field.descriptor.label || field.descriptor.name || field.descriptor.kind, kind: field.descriptor.kind, id: field.descriptor.id, name: field.descriptor.name, index: field.descriptor.index, matchKeys: fieldMatchKeys(field.descriptor), value: fieldSummary(field) })) })) }; }
   if (message.type === 'CAPTURE_FORM' || message.type === 'SUBMISSION_OBSERVED') {
@@ -371,10 +374,14 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       await debugLog('capture.completed', { tabId, formIndex: captured.form.formIndex, fieldCount: captured.fields.length, serializedFields: captured.fields.map(serializedFieldSummary) });
       return { ok: true, requestId: message.requestId, draftId };
     }
-    if (tabId !== undefined) await chrome.action.setBadgeText({ tabId, text: '?' });
+    const prompt = await getSubmissionPromptSettings();
+    if (tabId !== undefined) {
+      // The submitting document may have navigated away before it gets the reply.
+      if (prompt.enabled) void chrome.tabs.sendMessage(tabId, { type: 'SUBMISSION_DRAFT_READY' }).catch(() => undefined);
+      await chrome.action.setBadgeText({ tabId, text: '?' }).catch(() => undefined);
+    }
     await chrome.action.setBadgeBackgroundColor({ color: '#d97706' }).catch(() => undefined);
     await debugLog('submission.draft-created', { tabId, formIndex: captured.form.formIndex, serializedFields: captured.fields.map(serializedFieldSummary) });
-    const prompt = await getSubmissionPromptSettings();
     return { ok: true, requestId: message.requestId, draftId, submissionPromptSeconds: prompt.enabled ? prompt.seconds : undefined };
   }
   if (message.type === 'LIST_LIBRARY') return { ok: true, requestId: message.requestId, fillings: await allEntries(key), drafts: await pendingDrafts(key) };

@@ -24,7 +24,7 @@ class Element {
   attachShadow() { const shadow = new Element(); this.append(shadow); return shadow; }
   all(): Element[] { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
-class Form extends Element { method = 'post'; }
+class Form extends Element { method = 'post'; isConnected = true; requestSubmit() {} }
 class Input extends Element {
   form: Form;
   value = '';
@@ -121,6 +121,54 @@ describe('content script filling provenance', () => {
   });
 
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([false, true])('waits for URL rules on an early submit (ignored: %s)', async (ignored) => {
+    vi.resetModules();
+    delete window.__formFillerLoaded;
+    root.replaceChildren();
+    let respond!: (status: unknown) => void;
+    sendMessage.mockImplementationOnce((_message, callback) => { respond = callback; });
+    const resume = vi.spyOn(Form.prototype, 'requestSubmit').mockImplementation(function (this: Form) { submit(this); });
+    try {
+      await import('../src/content');
+      text.value = 'Early submission';
+      const event = submitEvent();
+      listeners.get('submit')!(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(messages('SUBMISSION_OBSERVED')).toHaveLength(0);
+
+      respond({ ok: true, status: { enabled: true, unlocked: true }, ignoredUrlSources: ignored ? ['^https://example[.]test/form$'] : [] });
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce());
+      const captures = messages('SUBMISSION_OBSERVED');
+      expect(captures).toHaveLength(ignored ? 0 : 1);
+      if (!ignored) expect(captures[0][0].form.fields[0].value.value).toBe('Early submission');
+    } finally {
+      resume.mockRestore();
+    }
+  });
+
+  it('checks for a late draft after the worker finishes saving it', async () => {
+    sendMessage.mockImplementationOnce((_message, callback) => callback({
+      ok: true, draftId: 'late-draft', pendingForm: {}, submissionPromptSeconds: 3,
+    }));
+    receiveMessage({ type: 'SUBMISSION_DRAFT_READY' });
+    await vi.waitFor(() => expect(find('Review and save')).toBeDefined());
+    click('Review and save');
+    expect(messages('OPEN_LIBRARY')[0][0].draftId).toBe('late-draft');
+  });
+
+  it('checks for a pending draft when the current address is no longer ignored', async () => {
+    receiveMessage({ type: 'IGNORED_URLS_STATE', sources: ['^https://example[.]test/form$'] });
+    const previousChecks = messages('GET_PENDING_SUBMISSION').length;
+    receiveMessage({ type: 'SUBMISSION_DRAFT_READY' });
+    expect(messages('GET_PENDING_SUBMISSION')).toHaveLength(previousChecks);
+
+    sendMessage.mockImplementationOnce((_message, callback) => callback({
+      ok: true, draftId: 'pending-draft', pendingForm: {}, submissionPromptSeconds: 3,
+    }));
+    receiveMessage({ type: 'IGNORED_URLS_STATE', sources: [] });
+    await vi.waitFor(() => expect(find('Review and save')).toBeDefined());
+  });
 
   it('hides manual save and leaves file submissions alone on ignored URLs', async () => {
     const control = root.children[0];

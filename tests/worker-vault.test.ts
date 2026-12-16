@@ -190,6 +190,7 @@ describe('worker vault state', () => {
 
     const captured = await dispatch(submission, sender);
     expect(captured).toMatchObject({ ok: true, draftId: expect.any(String), submissionPromptSeconds: undefined });
+    expect(sendToTab).not.toHaveBeenCalledWith(1, { type: 'SUBMISSION_DRAFT_READY' });
     expect(await dispatch(pending, sender)).toEqual({ ok: true, requestId: 'pending' });
     expect(await dispatch({ type: 'LIST_LIBRARY', requestId: 'library' })).toMatchObject({ ok: true, drafts: [{ form }] });
 
@@ -197,7 +198,12 @@ describe('worker vault state', () => {
     expect(await dispatch(pending, sender)).toMatchObject({ draftId: expect.any(String), pendingForm: form, submissionPromptSeconds: 3 });
     const { setSubmissionPromptSettings } = await import('../src/storage');
     await setSubmissionPromptSettings({ enabled: true, seconds: 7 });
-    expect(await dispatch(submission, sender)).toMatchObject({ ok: true, submissionPromptSeconds: 7 });
+    let draftIdsAtNotification: unknown;
+    sendToTab.mockImplementationOnce(async () => { draftIdsAtNotification = session.draftIds; });
+    const latest = await dispatch(submission, sender);
+    expect(latest).toMatchObject({ ok: true, draftId: expect.any(String), submissionPromptSeconds: 7 });
+    expect(sendToTab).toHaveBeenCalledWith(1, { type: 'SUBMISSION_DRAFT_READY' });
+    expect(draftIdsAtNotification).toContain(latest.ok && latest.draftId);
   });
 
   it('uses the full document URL for ignore rules and restores capture when they are removed', async () => {
@@ -205,6 +211,7 @@ describe('worker vault state', () => {
     const sender = { url: `${origin}/form?name=a+b#section`, tab: { id: 1, url: `${origin}/other` } as chrome.tabs.Tab };
     const popup = { url: 'chrome-extension://test/popup.html' };
     local.config = { enabledOrigins: [origin] };
+    local.submissionPrompt = { enabled: true };
     const form = { origin, pathname: '/form', formId: '', formName: '', actionOrigin: origin, actionPath: '/submit', method: 'post', fingerprint: 'form' };
     const capture: Message = { type: 'CAPTURE_FORM', requestId: 'capture', form: { form, fields: [], capturedAt: 1, revision: 1, completeness: 'complete' } };
     const submit = { ...capture, type: 'SUBMISSION_OBSERVED' } as const;
@@ -216,6 +223,7 @@ describe('worker vault state', () => {
     expect(await dispatch(capture, sender)).toMatchObject({ ok: false, error: 'Saving is disabled for this URL.' });
     expect(await dispatch(submit, sender)).toEqual({ ok: true, requestId: 'capture', message: 'This URL is ignored.' });
     expect(session.draftIds).toBeUndefined();
+    expect(sendToTab).not.toHaveBeenCalledWith(1, { type: 'SUBMISSION_DRAFT_READY' });
     expect(await dispatch(capture, { ...sender, url: sender.url.replace('#section', '#other') })).toMatchObject({ ok: true, draftId: expect.any(String) });
 
     const literalUrl = `${origin}/form?name=*`;
