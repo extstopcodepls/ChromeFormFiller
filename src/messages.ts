@@ -11,6 +11,7 @@ export type Message =
   | { type: 'UNLOCK_VAULT'; requestId: string; passphrase: string }
   | { type: 'LOCK_VAULT'; requestId: string }
   | { type: 'SET_VAULT_LOCK_MINUTES'; requestId: string; minutes: number }
+  | { type: 'SET_VAULT_AUTO_LOCK_DISABLED'; requestId: string; disabled: boolean }
   | { type: 'LIST_MATCHES'; requestId: string; form: FormIdentity; fields?: MatchField[] }
   | { type: 'CAPTURE_FORM'; requestId: string; form: FormSnapshot; saveDraft?: boolean }
   | { type: 'SUBMISSION_OBSERVED'; requestId: string; form: FormSnapshot }

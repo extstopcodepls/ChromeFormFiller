@@ -3,6 +3,7 @@ import type { Envelope, VaultMeta } from './crypto';
 export interface Config { enabledOrigins: string[]; ignoredForms: string[]; debug: boolean; }
 const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: false };
 const VAULT_LOCK_MINUTES_KEY = 'vaultLockMinutes';
+const VAULT_AUTO_LOCK_DISABLED_KEY = 'vaultAutoLockDisabled';
 const SUBMISSION_PROMPT_KEY = 'submissionPrompt';
 const IGNORED_URL_PATTERNS_KEY = 'ignoredUrlPatterns';
 export const MINUTE_MS = 60_000;
@@ -41,6 +42,15 @@ export async function getVaultLockMinutes(): Promise<number> {
 export async function setVaultLockMinutes(minutes: number): Promise<void> {
   if (!isVaultLockMinutes(minutes)) throw new Error('Enter a valid timeout in whole minutes (at least 1).');
   await setLocal({ [VAULT_LOCK_MINUTES_KEY]: minutes });
+}
+
+export async function getVaultAutoLockDisabled(): Promise<boolean> {
+  return (await getLocal<boolean>(VAULT_AUTO_LOCK_DISABLED_KEY)) === true;
+}
+
+export async function setVaultAutoLockDisabled(disabled: boolean): Promise<void> {
+  if (typeof disabled !== 'boolean') throw new Error('Choose whether to disable automatic vault locking.');
+  await setLocal({ [VAULT_AUTO_LOCK_DISABLED_KEY]: disabled });
 }
 
 export async function getLocal<T>(key: string): Promise<T | undefined> {

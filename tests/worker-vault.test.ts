@@ -28,6 +28,7 @@ describe('worker vault state', () => {
   let getScripts: ReturnType<typeof vi.fn>;
   let registerScripts: ReturnType<typeof vi.fn>;
   let createAlarm: ReturnType<typeof vi.fn>;
+  let clearAlarm: ReturnType<typeof vi.fn>;
   let onAlarm: (alarm: { name: string }) => void;
   const optionsPage = { url: 'chrome-extension://test/library.html' };
 
@@ -42,6 +43,7 @@ describe('worker vault state', () => {
     getScripts = vi.fn(async () => []);
     registerScripts = vi.fn(async () => undefined);
     createAlarm = vi.fn();
+    clearAlarm = vi.fn(async () => true);
     vi.stubGlobal('chrome', {
       storage: {
         local: {
@@ -63,7 +65,7 @@ describe('worker vault state', () => {
       permissions: { contains: vi.fn(async () => true), onAdded: event(), onRemoved: event() },
       scripting: { getRegisteredContentScripts: getScripts, registerContentScripts: registerScripts, executeScript: vi.fn(async () => undefined) },
       debugger: { onDetach: event() },
-      alarms: { create: createAlarm, onAlarm: { addListener: (listener: typeof onAlarm) => { onAlarm = listener; } } },
+      alarms: { create: createAlarm, clear: clearAlarm, onAlarm: { addListener: (listener: typeof onAlarm) => { onAlarm = listener; } } },
     });
     await import('../src/worker');
     await dispatch({ type: 'GET_SITE_STATUS', requestId: 'ready' });
@@ -317,6 +319,42 @@ describe('worker vault state', () => {
     expect(session.sessionDataKey).toBeDefined();
     expect(await dispatch({ ...setting, minutes: 1 }, optionsPage)).toMatchObject({ ok: true });
     expect(session.sessionDataKey).toBeUndefined();
+  });
+
+  it('keeps auto-lock disabled across worker restarts and starts a fresh timeout when re-enabled', async () => {
+    vi.useFakeTimers();
+    const setting = { type: 'SET_VAULT_AUTO_LOCK_DISABLED', requestId: 'auto-lock', disabled: true } as const;
+    const alarm = { name: 'form-filler-vault-lock' };
+    await dispatch({ type: 'SET_VAULT_LOCK_MINUTES', requestId: 'timeout', minutes: 1 }, optionsPage);
+    await dispatch(unlockMessage);
+    expect(await dispatch(setting, { url: 'https://example.test' })).toMatchObject({ ok: false });
+    expect(await dispatch(setting, optionsPage)).toMatchObject({ ok: true });
+    expect(clearAlarm).toHaveBeenCalledWith(alarm.name);
+
+    vi.resetModules();
+    await import('../src/worker');
+    await vi.advanceTimersByTimeAsync(120_000);
+    onAlarm(alarm);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatch({ type: 'GET_SITE_STATUS', requestId: 'past-timeout' })).toMatchObject({ status: { unlocked: true } });
+
+    expect(await dispatch({ ...setting, disabled: false }, optionsPage)).toMatchObject({ ok: true });
+    expect(createAlarm).toHaveBeenLastCalledWith(alarm.name, { when: Date.now() + 60_000 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    onAlarm(alarm);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.sessionDataKey).toBeUndefined();
+  });
+
+  it('allows manual locking and keeps auto-lock disabled on the next unlock', async () => {
+    const setting = { type: 'SET_VAULT_AUTO_LOCK_DISABLED', requestId: 'auto-lock', disabled: true } as const;
+    expect(await dispatch(setting, optionsPage)).toMatchObject({ ok: true });
+    createAlarm.mockClear();
+    await dispatch(unlockMessage);
+    await dispatch({ type: 'LOCK_VAULT', requestId: 'lock' });
+    expect(await dispatch({ type: 'GET_SITE_STATUS', requestId: 'after-lock' })).toMatchObject({ status: { unlocked: false } });
+    await dispatch(unlockMessage);
+    expect(createAlarm).not.toHaveBeenCalled();
   });
 
   it('does not wait for a page notification response to unlock or expire the vault', async () => {

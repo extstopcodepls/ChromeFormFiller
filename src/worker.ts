@@ -2,7 +2,7 @@ import { parseBackup, parseSharedFillings, prepareSharedFilling, valueMatchesKin
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
-import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultLockMinutes, setVaultMeta } from './storage';
+import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultAutoLockDisabled, setVaultLockMinutes, setVaultMeta } from './storage';
 import { exactUrlPattern, urlPatternSource } from './ignored-urls';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
@@ -64,20 +64,22 @@ async function prepareUnlock(passphrase: string, timeoutMs: number): Promise<{ r
 }
 async function unlockedNow(scheduleLock = false): Promise<boolean> {
   if (!dataKey) return false;
-  const [last, minutes] = await Promise.all([getSession<number>(ACTIVITY_KEY), getVaultLockMinutes()]);
+  const [disabled, last, minutes] = await Promise.all([getVaultAutoLockDisabled(), getSession<number>(ACTIVITY_KEY), getVaultLockMinutes()]);
+  if (disabled) return true;
   const deadline = (last ?? 0) + minutes * MINUTE_MS;
   if (last !== undefined && Date.now() < deadline) {
-    if (scheduleLock) await scheduleVaultLock(deadline);
+    if (scheduleLock) await updateVaultLockAlarm(deadline);
     return true;
   }
   await lockVaultNow();
   return false;
 }
-async function scheduleVaultLock(deadline: number): Promise<void> {
+async function updateVaultLockAlarm(deadline?: number): Promise<void> {
   try {
-    await chrome.alarms.create(VAULT_LOCK_ALARM, { when: deadline });
+    if (deadline === undefined) await chrome.alarms.clear(VAULT_LOCK_ALARM);
+    else await chrome.alarms.create(VAULT_LOCK_ALARM, { when: deadline });
   } catch (error) {
-    console.warn('[Form Filler][worker]', 'Could not schedule the vault lock.', error);
+    console.warn('[Form Filler][worker]', 'Could not update the vault lock alarm.', error);
   }
 }
 async function unlocked(): Promise<boolean> { return withVaultState(unlockedNow); }
@@ -274,11 +276,18 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   if (message.type === 'DISABLE_SITE') {
     if (!senderOrigin) throw new Error('No enabled site is active.'); const config = await getConfig(); config.enabledOrigins = config.enabledOrigins.filter((item) => item !== senderOrigin); await setConfig(config); if (dataKey && await unlocked()) await deleteDraftsForOrigin(dataKey, senderOrigin); await unregisterOrigin(senderOrigin); return { ok: true, status: await getSiteStatus(tabId, tabUrl) };
   }
-  if (message.type === 'SET_VAULT_LOCK_MINUTES') {
-    if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) throw new Error('Change the timeout in the extension options.');
+  if (message.type === 'SET_VAULT_LOCK_MINUTES' || message.type === 'SET_VAULT_AUTO_LOCK_DISABLED') {
+    if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) throw new Error('Change vault locking in the extension options.');
     return withVaultState(async () => {
-      await setVaultLockMinutes(message.minutes);
-      await unlockedNow(true);
+      if (message.type === 'SET_VAULT_LOCK_MINUTES') {
+        await setVaultLockMinutes(message.minutes);
+        await unlockedNow(true);
+      } else {
+        if (message.disabled === false && dataKey) await setSession({ [ACTIVITY_KEY]: Date.now() });
+        await setVaultAutoLockDisabled(message.disabled);
+        if (message.disabled) await updateVaultLockAlarm();
+        else await unlockedNow(true);
+      }
       return { ok: true, requestId: message.requestId };
     });
   }
@@ -292,11 +301,11 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       // deadline cannot create a vault or unlock it behind the retry's back.
       const { raw, meta } = await prepareUnlock(message.passphrase, remaining);
       if (meta) await setVaultMeta(meta);
-      const minutes = await getVaultLockMinutes();
+      const [disabled, minutes] = await Promise.all([getVaultAutoLockDisabled(), getVaultLockMinutes()]);
       const now = Date.now();
       await setSession({ [SESSION_KEY]: toSessionKey(raw), [ACTIVITY_KEY]: now });
       dataKey = raw;
-      await scheduleVaultLock(now + minutes * MINUTE_MS);
+      if (!disabled) await updateVaultLockAlarm(now + minutes * MINUTE_MS);
       await broadcast({ type: 'VAULT_STATE', unlocked: true });
       return { ok: true, message: 'Vault unlocked.' };
     });

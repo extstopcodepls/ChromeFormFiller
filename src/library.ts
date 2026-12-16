@@ -1,7 +1,7 @@
 import './ui.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
-import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getSubmissionPromptSettings, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setSubmissionPromptSettings } from './storage';
+import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setSubmissionPromptSettings } from './storage';
 import type { CapturedField, FieldValue, PendingDraft, SavedFilling } from './types';
 import { createUnlockForm } from './unlock-form';
 
@@ -157,6 +157,11 @@ function createSubmissionPromptForm(): HTMLFormElement {
 }
 function createSettings(): HTMLElement {
   const card = el('section', 'card');
+  const disableAutoLock = el('input');
+  disableAutoLock.type = 'checkbox';
+  disableAutoLock.disabled = true;
+  const toggle = el('label', 'editor-toggle');
+  toggle.append(disableAutoLock, document.createTextNode('Disable automatic vault locking'));
   const form = el('form', 'row');
   const label = el('label', 'editor-field', 'Lock vault after this many minutes of inactivity');
   const minutes = el('input');
@@ -175,19 +180,32 @@ function createSettings(): HTMLElement {
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
   form.append(label, save);
-  card.append(el('h2', undefined, 'Settings'), form, help, feedback, createSubmissionPromptForm());
-  void getVaultLockMinutes().then((value) => {
+  card.append(el('h2', undefined, 'Settings'), toggle, form, help, feedback, createSubmissionPromptForm());
+  void Promise.all([getVaultLockMinutes(), getVaultAutoLockDisabled()]).then(([value, disabled]) => {
     minutes.value = String(value);
-    minutes.disabled = save.disabled = false;
-  }).catch(() => { feedback.textContent = 'Could not load the vault timeout.'; });
+    disableAutoLock.checked = disabled;
+    disableAutoLock.disabled = false;
+    minutes.disabled = save.disabled = disabled;
+  }).catch(() => { feedback.textContent = 'Could not load the vault lock settings.'; });
+  disableAutoLock.addEventListener('change', async () => {
+    const disabled = disableAutoLock.checked;
+    disableAutoLock.disabled = minutes.disabled = save.disabled = true;
+    feedback.textContent = '';
+    const response = await sendMessage({ type: 'SET_VAULT_AUTO_LOCK_DISABLED', requestId: newRequestId(), disabled });
+    if (!response.ok) disableAutoLock.checked = !disabled;
+    feedback.textContent = response.ok ? (disabled ? 'Automatic vault locking disabled.' : 'Automatic vault locking enabled.') : response.error;
+    disableAutoLock.disabled = false;
+    minutes.disabled = save.disabled = disableAutoLock.checked;
+  });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (save.disabled) return;
     const value = minutes.valueAsNumber;
-    minutes.disabled = save.disabled = true;
+    disableAutoLock.disabled = minutes.disabled = save.disabled = true;
     feedback.textContent = '';
     const response = await sendMessage({ type: 'SET_VAULT_LOCK_MINUTES', requestId: newRequestId(), minutes: value });
     feedback.textContent = response.ok ? 'Vault timeout saved.' : response.error;
-    minutes.disabled = save.disabled = false;
+    disableAutoLock.disabled = minutes.disabled = save.disabled = false;
   });
   return card;
 }
