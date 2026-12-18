@@ -314,7 +314,19 @@ function renderMenu(controller: FormController): void {
     return;
   }
   if (controller.matches.length) { const heading = document.createElement('div'); heading.className = 'menu-heading'; heading.textContent = 'Saved fillings'; controller.menu.append(heading); }
-  for (const match of controller.matches) { const item = document.createElement('button'); item.className = 'menu-item'; item.type = 'button'; item.innerHTML = `<span>${escapeHtml(match.name)}</span><small>${formatDate(match.lastUsedAt)} · ${match.fieldCount} fields</small>`; item.addEventListener('click', () => previewFill(controller, match)); controller.menu.append(item); }
+  for (const match of controller.matches) {
+    const item = document.createElement('button');
+    item.className = 'menu-item';
+    item.type = 'button';
+    item.innerHTML = `<span>${escapeHtml(match.name)}</span><small>${formatDate(match.lastUsedAt)} · ${match.fieldCount} fields</small>`;
+    item.addEventListener('click', async () => {
+      const settings = await request<Response>({ type: 'GET_FILL_ON_SELECTION', requestId: newRequestId() }).catch(() => undefined);
+      if (controller.menu.hidden || !vaultUnlocked || !item.isConnected) return;
+      if (settings?.ok && settings.fillOnSelection) void fill(controller, match.id);
+      else previewFill(controller, match);
+    });
+    controller.menu.append(item);
+  }
   if (!ignored && !controller.filling && !isUnchangedFill(controller)) { const save = document.createElement('button'); save.className = 'menu-item action'; save.type = 'button'; save.textContent = 'Save current filling'; save.addEventListener('click', () => void saveCurrent(controller)); controller.menu.append(save); }
   appendIgnoreAction(controller, ignored);
   const manage = document.createElement('button'); manage.className = 'menu-item action'; manage.type = 'button'; manage.textContent = 'Manage fillings for this form'; manage.addEventListener('click', () => void openLibrary()); controller.menu.append(manage);

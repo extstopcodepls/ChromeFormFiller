@@ -2,7 +2,7 @@ import './ui.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
 import { filePathStatus } from './replay';
-import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setSubmissionPromptSettings } from './storage';
+import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getFillOnSelection, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setFillOnSelection, setSubmissionPromptSettings } from './storage';
 import type { CapturedField, FieldValue, PendingDraft, SavedFilling } from './types';
 import { createUnlockForm } from './unlock-form';
 
@@ -163,6 +163,39 @@ function createSubmissionPromptForm(): HTMLFormElement {
   });
   return form;
 }
+function createFillOnSelectionSetting(): HTMLElement {
+  const setting = el('div', 'stack');
+  const checkbox = el('input');
+  checkbox.type = 'checkbox';
+  checkbox.disabled = true;
+  const label = el('label', 'check-row');
+  label.append(checkbox, document.createTextNode('Fill immediately when selecting a saved filling in the floating panel'));
+  const feedback = el('div', 'small');
+  feedback.setAttribute('role', 'status');
+  setting.append(label, feedback);
+
+  void getFillOnSelection().then((enabled) => {
+    checkbox.checked = enabled;
+    checkbox.disabled = false;
+  }).catch(() => { feedback.textContent = 'Could not load the fill-on-selection setting.'; });
+
+  checkbox.addEventListener('change', async () => {
+    const enabled = checkbox.checked;
+    checkbox.disabled = true;
+    feedback.textContent = '';
+    try {
+      await setFillOnSelection(enabled);
+      feedback.textContent = 'Fill-on-selection setting saved.';
+    } catch {
+      checkbox.checked = !enabled;
+      feedback.textContent = 'Could not save the fill-on-selection setting.';
+    } finally {
+      checkbox.disabled = false;
+    }
+  });
+  return setting;
+}
+
 function createSettings(): HTMLElement {
   const card = el('section', 'card');
   const disableAutoLock = el('input');
@@ -188,7 +221,7 @@ function createSettings(): HTMLElement {
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
   form.append(label, save);
-  card.append(el('h2', undefined, 'Settings'), toggle, form, help, feedback, createSubmissionPromptForm());
+  card.append(el('h2', undefined, 'Settings'), toggle, form, help, feedback, createFillOnSelectionSetting(), createSubmissionPromptForm());
   void Promise.all([getVaultLockMinutes(), getVaultAutoLockDisabled()]).then(([value, disabled]) => {
     minutes.value = String(value);
     disableAutoLock.checked = disabled;

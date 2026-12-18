@@ -8,6 +8,7 @@ class Element {
   textContent = '';
   innerHTML = '';
   hidden = false;
+  isConnected = true;
   className = '';
   scrollTop = 0;
   id = '';
@@ -24,7 +25,7 @@ class Element {
   attachShadow() { const shadow = new Element(); this.append(shadow); return shadow; }
   all(): Element[] { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
-class Form extends Element { method = 'post'; isConnected = true; requestSubmit() {} }
+class Form extends Element { method = 'post'; requestSubmit() {} }
 class Input extends Element {
   form: Form;
   value = '';
@@ -61,6 +62,7 @@ describe('content script filling provenance', () => {
   let draftNumber: number;
   let submissionPromptSeconds: number | undefined;
   let receiveMessage: (message: unknown) => void;
+  let fillOnSelection: boolean | undefined;
 
   const find = (label: string) => root.all().find((node) => node.textContent === label);
   const click = (label: string) => { const button = find(label); expect(button, label).toBeDefined(); button!.listeners.get('click')!(); };
@@ -71,7 +73,7 @@ describe('content script filling provenance', () => {
   const fill = async () => {
     root.all().find((node) => node.className === 'trigger')!.listeners.get('click')!();
     await vi.waitFor(() => expect(root.all().some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
-    root.all().find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
+    await root.all().find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
     click('Fill these values');
     await vi.waitFor(() => expect(find('Filling verified.') ?? find('Completed with 1 manual/failed field.')).toBeDefined());
     await Promise.resolve();
@@ -84,7 +86,7 @@ describe('content script filling provenance', () => {
     file = new Input(form, 'attachment'); file.type = 'file'; select = new Select(form, 'category');
     notes = new Textarea(form, 'notes'); radio = new Input(form, 'choice'); radio.type = 'radio'; radio.value = 'yes';
     controls = [text, checkbox, file, select, notes, radio, new Input(otherForm, 'other')];
-    listeners = new Map(); draftNumber = 0; submissionPromptSeconds = 3;
+    listeners = new Map(); draftNumber = 0; submissionPromptSeconds = 3; fillOnSelection = undefined;
     fillResponse = { ok: true, fill: { status: 'completed', fields: [{ key: 'field-0', fieldName: 'Company', status: 'filled' }] } };
     replay = () => {
       text.value = 'Saved company'; checkbox.checked = true;
@@ -93,6 +95,7 @@ describe('content script filling provenance', () => {
     };
     sendMessage = vi.fn((message, callback) => {
       if (message.type === 'GET_SITE_STATUS') callback({ ok: true, status: { enabled: true, unlocked: true } });
+      else if (message.type === 'GET_FILL_ON_SELECTION') callback({ ok: true, fillOnSelection });
       else if (message.type === 'LIST_MATCHES') callback({ ok: true, matches: [{ id: 'saved', name: 'Saved test', fieldCount: 1, preview: [{ key: 'field-0', label: 'Company', value: 'Saved company' }] }] });
       else if (message.type === 'START_FILL') { replay(); callback(fillResponse); }
       else if (message.type === 'SUBMISSION_OBSERVED') callback({ ok: true, draftId: `draft-${++draftNumber}`, submissionPromptSeconds });
@@ -199,7 +202,7 @@ describe('content script filling provenance', () => {
     await vi.waitFor(() => expect(menu.children.some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
 
     menu.scrollTop = 200;
-    menu.children.find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
+    await menu.children.find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
 
     expect(menu.children.map((node) => node.textContent)).toEqual([
       'Preview: Saved test',
@@ -213,6 +216,24 @@ describe('content script filling provenance', () => {
     await vi.waitFor(() => expect(menu.hidden).toBe(true));
     expect(messages('OPEN_LIBRARY')).toEqual([[expect.objectContaining({ fillingId: 'saved' }), expect.any(Function)]]);
     expect(messages('START_FILL')).toHaveLength(0);
+  });
+
+  it('fills the selected entry immediately when enabled, without submitting the form', async () => {
+    const control = root.children[0].all();
+    control.find((node) => node.className === 'trigger')!.listeners.get('click')!();
+    const menu = control.find((node) => node.className === 'menu')!;
+    await vi.waitFor(() => expect(menu.children.some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
+    expect(messages('START_FILL')).toHaveLength(0);
+
+    fillOnSelection = true;
+    await menu.children.find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!();
+
+    expect(messages('START_FILL')).toEqual([[expect.objectContaining({ id: 'saved', form: expect.objectContaining({ formIndex: 0 }) }), expect.any(Function)]]);
+    expect(menu.hidden).toBe(true);
+    expect(find('Preview: Saved test')).toBeUndefined();
+    expect(text.value).toBe('Saved company');
+    expect(messages('SUBMISSION_OBSERVED')).toHaveLength(0);
+    await vi.waitFor(() => expect(find('Filling verified.')).toBeDefined());
   });
 
   it('keeps fill status beside the control or above it when space is limited', async () => {
@@ -332,7 +353,7 @@ describe('content script filling provenance', () => {
     fillResponse = { ok: false, error: 'Replay unavailable' }; replay = () => {};
     root.all().find((node) => node.className === 'trigger')!.listeners.get('click')!();
     await vi.waitFor(() => expect(root.all().some((node) => node.innerHTML.includes('Saved test'))).toBe(true));
-    root.all().find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!(); click('Fill these values');
+    await root.all().find((node) => node.innerHTML.includes('Saved test'))!.listeners.get('click')!(); click('Fill these values');
     await vi.waitFor(() => expect(find('Replay unavailable')).toBeDefined());
     submit(); await vi.waitFor(() => expect(messages('SUBMISSION_OBSERVED')).toHaveLength(1));
   });

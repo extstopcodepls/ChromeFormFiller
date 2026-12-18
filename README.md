@@ -23,6 +23,8 @@ Unlock from the extension popup or saved-fillings page. On an enabled website, o
 
 Select **Disable automatic vault locking** in **Settings** to keep an unlocked vault open for the browser session. The checkbox saves immediately and stays selected until you clear it. Clearing it starts a fresh inactivity countdown. You can lock the vault manually at any time, and restarting Chrome requires unlocking it again.
 
+Enable **Fill immediately when selecting a saved filling in the floating panel** in **Settings** to apply a saved filling with one click. The option is off by default, so clicking a saved filling opens its preview.
+
 On the **Saved fillings** page, unlock the vault and use **Backup → Export JSON** to download your saved fillings. The file is unencrypted and may contain sensitive values and local file paths. To restore the fillings, unlock the destination vault and choose **Backup → Import JSON**. Import encrypts the restored fillings with the destination vault's key and skips IDs that are already present.
 
 To share individual fillings, select them under **Your fillings** and click **Export selected**. The download is an unencrypted JSON file containing the included form values. File names may be included, and recipients select attachments manually. To add the shared fillings, the recipient unlocks their vault and chooses **Import shared fillings**. Import encrypts the entries in the recipient's vault and skips any IDs already present.

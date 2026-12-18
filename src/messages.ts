@@ -12,6 +12,7 @@ export type Message =
   | { type: 'LOCK_VAULT'; requestId: string }
   | { type: 'SET_VAULT_LOCK_MINUTES'; requestId: string; minutes: number }
   | { type: 'SET_VAULT_AUTO_LOCK_DISABLED'; requestId: string; disabled: boolean }
+  | { type: 'GET_FILL_ON_SELECTION'; requestId: string }
   | { type: 'LIST_MATCHES'; requestId: string; form: FormIdentity; fields?: MatchField[] }
   | { type: 'CAPTURE_FORM'; requestId: string; form: FormSnapshot; saveDraft?: boolean }
   | { type: 'SUBMISSION_OBSERVED'; requestId: string; form: FormSnapshot }
@@ -54,6 +55,7 @@ export type Response = {
   ignoredUrlPatterns?: string[];
   ignoredUrlSources?: string[];
   submissionPromptSeconds?: number;
+  fillOnSelection?: boolean;
   fill?: FillResult;
   message?: string;
 } | { ok: false; requestId?: string; error: string };

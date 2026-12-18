@@ -2,7 +2,7 @@ import { parseBackup, parseSharedFillings, prepareSharedFilling, valueMatchesKin
 import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
-import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultAutoLockDisabled, setVaultLockMinutes, setVaultMeta } from './storage';
+import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getFillOnSelection, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultAutoLockDisabled, setVaultLockMinutes, setVaultMeta } from './storage';
 import { exactUrlPattern, urlPatternSource } from './ignored-urls';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
@@ -276,6 +276,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
   if (message.type === 'DISABLE_SITE') {
     if (!senderOrigin) throw new Error('No enabled site is active.'); const config = await getConfig(); config.enabledOrigins = config.enabledOrigins.filter((item) => item !== senderOrigin); await setConfig(config); if (dataKey && await unlocked()) await deleteDraftsForOrigin(dataKey, senderOrigin); await unregisterOrigin(senderOrigin); return { ok: true, status: await getSiteStatus(tabId, tabUrl) };
   }
+  if (message.type === 'GET_FILL_ON_SELECTION') return { ok: true, requestId: message.requestId, fillOnSelection: await getFillOnSelection() };
   if (message.type === 'SET_VAULT_LOCK_MINUTES' || message.type === 'SET_VAULT_AUTO_LOCK_DISABLED') {
     if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) throw new Error('Change vault locking in the extension options.');
     return withVaultState(async () => {

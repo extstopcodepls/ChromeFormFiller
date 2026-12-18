@@ -5,6 +5,7 @@ const defaultConfig: Config = { enabledOrigins: [], ignoredForms: [], debug: fal
 const VAULT_LOCK_MINUTES_KEY = 'vaultLockMinutes';
 const VAULT_AUTO_LOCK_DISABLED_KEY = 'vaultAutoLockDisabled';
 const SUBMISSION_PROMPT_KEY = 'submissionPrompt';
+const FILL_ON_SELECTION_KEY = 'fillOnSelection';
 const IGNORED_URL_PATTERNS_KEY = 'ignoredUrlPatterns';
 export const MINUTE_MS = 60_000;
 export const DEFAULT_VAULT_LOCK_MINUTES = 8 * 60;
@@ -12,6 +13,14 @@ export const DEFAULT_SUBMISSION_PROMPT_SECONDS = 3;
 export const MAX_SUBMISSION_PROMPT_SECONDS = Math.floor(2_147_483_647 / 1000);
 
 interface SubmissionPromptSettings { enabled: boolean; seconds: number; }
+
+export async function getFillOnSelection(): Promise<boolean> {
+  return (await getLocal<boolean>(FILL_ON_SELECTION_KEY)) === true;
+}
+
+export async function setFillOnSelection(enabled: boolean): Promise<void> {
+  await setLocal({ [FILL_ON_SELECTION_KEY]: enabled });
+}
 
 function isSubmissionPromptSeconds(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SUBMISSION_PROMPT_SECONDS;
