@@ -34,7 +34,7 @@ export type Message =
   | { type: 'SET_IGNORED_URLS'; requestId: string; patterns: string[]; previousPatterns: string[] }
   | { type: 'START_FILL'; requestId: string; id: string; form: FormIdentity; fields?: MatchField[] }
   | { type: 'CANCEL_FILL'; requestId: string; tabId?: number }
-  | { type: 'OPEN_LIBRARY'; requestId: string; draftId?: string };
+  | { type: 'OPEN_LIBRARY'; requestId: string; draftId?: string; fillingId?: string };
 
 export type Response = {
   ok: true;

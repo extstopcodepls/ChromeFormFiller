@@ -1,12 +1,15 @@
 import './ui.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
+import { filePathStatus } from './replay';
 import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setSubmissionPromptSettings } from './storage';
 import type { CapturedField, FieldValue, PendingDraft, SavedFilling } from './types';
 import { createUnlockForm } from './unlock-form';
 
 const app = document.querySelector('#app')!; let entries: SavedFilling[] = []; let draft: PendingDraft | undefined; let unlocked = false;
 let libraryLoad = 0;
+const libraryParams = new URLSearchParams(location.search);
+let pendingEditId = libraryParams.get('edit') || undefined;
 const selectedIds = new Set<string>();
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; }
 function message(type: string, extra: Record<string, unknown> = {}): Promise<any> { return sendMessage<any>({ type, requestId: newRequestId(), ...extra } as any); }
@@ -24,8 +27,13 @@ function renderShell(): void {
   const page = el('main', 'page');
   backup.updateControls();
   sharing.updateControls();
-  page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary());
+  const editId = unlocked ? pendingEditId : undefined;
+  page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary(editId));
   app.append(page);
+  if (editId) {
+    pendingEditId = undefined;
+    page.querySelector('.editor')?.closest('.entry-card')?.scrollIntoView();
+  }
 }
 function createTransferControls(kind: 'backup' | 'sharing'): { card: HTMLElement; updateControls: () => void } {
   const shared = kind === 'sharing';
@@ -259,7 +267,22 @@ function fieldLabel(field: CapturedField): string { return field.descriptor.labe
 function editorTextValue(field: CapturedField): string { if (field.value.tag === 'text') return field.value.value; if (field.value.tag === 'boolean') return String(field.value.value); if (field.value.tag === 'radio') return field.value.value ?? ''; if (field.value.tag === 'options') return field.value.values.join(', '); return field.value.files.map((file) => file.name).join(', '); }
 function renderValueEditor(field: CapturedField, showLabel = true): { node: HTMLElement; read: () => FieldValue } {
   const label = el('label', 'editor-field'); if (showLabel) label.append(el('span', undefined, fieldLabel(field)));
-  if (field.value.tag === 'file') { label.append(el('small', undefined, field.value.files.length ? `Saved files: ${field.value.files.map((file) => file.name).join(', ')}` : 'No file selected. File selections must be captured again from the form.')); return { node: label, read: () => field.value }; }
+  if (field.value.tag === 'file') {
+    if (field.value.files.length) {
+      const files = el('ul', 'saved-file-paths');
+      for (const file of field.value.files) {
+        const item = el('li');
+        if (filePathStatus(file.path) === 'usable') item.append(el('code', undefined, file.path));
+        else item.append(el('span', undefined, file.name), el('small', undefined, ' — no reusable local path'));
+        files.append(item);
+      }
+      label.append(files);
+      if (field.unavailableReason) label.append(el('small', undefined, field.unavailableReason));
+    } else {
+      label.append(el('small', undefined, 'No file selected. File selections must be captured again from the form.'));
+    }
+    return { node: label, read: () => field.value };
+  }
   if (field.value.tag === 'boolean') { const input = document.createElement('input'); input.type = 'checkbox'; input.checked = field.value.value; const toggle = el('span', 'editor-toggle'); toggle.append(input, document.createTextNode('Enabled')); label.replaceChildren(toggle); return { node: label, read: () => ({ tag: 'boolean', value: input.checked }) }; }
   const input = field.descriptor.kind === 'textarea' ? document.createElement('textarea') : document.createElement('input');
   if (input instanceof HTMLInputElement) { input.type = ['text', 'search', 'email', 'url', 'tel', 'number', 'range', 'date', 'time', 'month', 'week', 'datetime-local', 'color'].includes(field.descriptor.kind) ? field.descriptor.kind : 'text'; }
@@ -280,9 +303,9 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
   updateMoveButtons();
   editor.append(fields); const actions = el('div', 'row'); const save = el('button', 'button primary', 'Save changes'); save.addEventListener('click', () => { const fieldValues: Record<string, FieldValue> = {}; const fieldWaitAfterFillMs: Record<string, number | null> = {}; const excludedKeys: string[] = []; for (const field of fieldOrder) { fieldValues[field.descriptor.key] = values.get(field.descriptor.key)!(); fieldWaitAfterFillMs[field.descriptor.key] = fieldWaits.get(field.descriptor.key)!(); if (!included.get(field.descriptor.key)!.checked) excludedKeys.push(field.descriptor.key); } save.disabled = true; void message('UPDATE_FILLING', { id: entry.id, name: name.value, fieldValues, excludedKeys, fieldOrder: fieldOrder.map((field) => field.descriptor.key), waitAfterFillMs: delay.read() ?? 0, fieldWaitAfterFillMs }).then((response) => { if (response.ok) void loadData(); else { save.disabled = false; editor.append(show(response.error)); } }); }); const cancel = el('button', 'button', 'Cancel'); cancel.addEventListener('click', onCancel); actions.append(save, cancel); editor.append(actions); return editor;
 }
-function renderLibrary(): HTMLElement {
+function renderLibrary(initialEditId?: string): HTMLElement {
   const wrap = el('section');
-  let editingId: string | undefined;
+  let editingId = initialEditId;
   const header = el('div', 'row');
   header.append(el('h2', undefined, 'Your fillings'));
   const search = el('input');
@@ -304,6 +327,9 @@ function renderLibrary(): HTMLElement {
   });
   header.append(clear);
   wrap.append(header, sharing.card);
+  if (initialEditId && !entries.some((entry) => entry.id === initialEditId)) {
+    wrap.append(show('This saved filling is no longer available.'));
+  }
   render();
   return wrap;
 }
@@ -369,12 +395,12 @@ async function loadData(): Promise<void> {
     renderShell();
     return;
   }
-  const draftId = new URLSearchParams(location.search).get('draft');
+  const draftId = libraryParams.get('draft');
   const draftResponse = draftId ? await message('GET_DRAFT', { id: draftId }) : undefined;
   if (load !== libraryLoad) return;
   unlocked = true;
   entries = response.fillings ?? [];
-  draft = draftResponse ? draftResponse.ok ? draftResponse.draft : undefined : response.drafts?.[0];
+  draft = draftResponse ? draftResponse.ok ? draftResponse.draft : undefined : pendingEditId ? undefined : response.drafts?.[0];
   renderShell();
 }
 chrome.storage.onChanged.addListener((changes, area) => {

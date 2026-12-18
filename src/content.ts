@@ -330,12 +330,24 @@ function previewFill(controller: FormController, match: MatchSummary): void {
   fillButton.textContent = 'Fill these values';
   fillButton.addEventListener('click', () => void fill(controller, match.id));
 
+  const edit = document.createElement('button');
+  edit.className = 'menu-item action';
+  edit.type = 'button';
+  edit.textContent = 'Edit saved filling';
+  edit.addEventListener('click', async () => {
+    edit.disabled = true;
+    const response = await request<Response>({ type: 'OPEN_LIBRARY', requestId: newRequestId(), fillingId: match.id });
+    edit.disabled = false;
+    if (response.ok) close(controller);
+    else setStatus(controller, response.error);
+  });
+
   const cancel = document.createElement('button');
   cancel.className = 'menu-item action';
   cancel.type = 'button';
   cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => renderMenu(controller));
-  controller.menu.replaceChildren(heading, fillButton, cancel);
+  controller.menu.replaceChildren(heading, fillButton, edit, cancel);
 
   const current = new Map(snapshot(controller.form).fields.map((field) => [field.descriptor.key, currentSummary(field)]));
   for (const field of match.preview) {

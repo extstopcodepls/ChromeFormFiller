@@ -6,7 +6,7 @@ type Cdp = (method: string, params?: Record<string, unknown>) => Promise<any>;
 type ReplayLogger = (event: string, details?: Record<string, unknown>) => void;
 
 export const FILE_ACCESS_REQUIRED = 'Enable "Allow access to file URLs" in chrome://extensions → Chrome Form Filler → Details. Then select the files and save the form again.';
-function filePathStatus(path: unknown): 'missing' | 'empty' | 'fake' | 'usable' | 'unsupported' {
+export function filePathStatus(path: unknown): 'missing' | 'empty' | 'fake' | 'usable' | 'unsupported' {
   if (typeof path !== 'string') return 'missing';
   if (!path) return 'empty';
   if (/^[A-Za-z]:\\fakepath\\/i.test(path)) return 'fake';

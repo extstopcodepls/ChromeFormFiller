@@ -204,10 +204,14 @@ describe('content script filling provenance', () => {
     expect(menu.children.map((node) => node.textContent)).toEqual([
       'Preview: Saved test',
       'Fill these values',
+      'Edit saved filling',
       'Cancel',
       'Company: Saved company (replaces (empty))',
     ]);
     expect(menu.scrollTop).toBe(0);
+    click('Edit saved filling');
+    await vi.waitFor(() => expect(menu.hidden).toBe(true));
+    expect(messages('OPEN_LIBRARY')).toEqual([[expect.objectContaining({ fillingId: 'saved' }), expect.any(Function)]]);
     expect(messages('START_FILL')).toHaveLength(0);
   });
 

@@ -311,7 +311,13 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     });
   }
   if (message.type === 'LOCK_VAULT') { await lockVault(); return { ok: true, message: 'Vault locked.' }; }
-  if (message.type === 'OPEN_LIBRARY') { await chrome.tabs.create({ url: chrome.runtime.getURL(`library.html${message.draftId ? `?draft=${encodeURIComponent(message.draftId)}` : ''}`) }); return { ok: true, requestId: message.requestId }; }
+  if (message.type === 'OPEN_LIBRARY') {
+    const url = new URL(chrome.runtime.getURL('library.html'));
+    if (message.draftId) url.searchParams.set('draft', message.draftId);
+    else if (message.fillingId) url.searchParams.set('edit', message.fillingId);
+    await chrome.tabs.create({ url: url.href });
+    return { ok: true, requestId: message.requestId };
+  }
   if (message.type === 'CANCEL_FILL') { if (message.tabId !== undefined) cancelTabs.add(message.tabId); return { ok: true, requestId: message.requestId }; }
   if (message.type === 'EXPORT_BACKUP' || message.type === 'IMPORT_BACKUP'
     || message.type === 'EXPORT_FILLINGS' || message.type === 'IMPORT_FILLINGS') {
