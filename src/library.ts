@@ -1,4 +1,5 @@
 import './ui.css';
+import './library.css';
 import { newRequestId, sendMessage } from './messages';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
 import { filePathStatus } from './replay';
@@ -20,6 +21,29 @@ function waitInput(value: number | undefined = 0, perField = false): { node: HTM
   const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(MAX_WAIT_AFTER_FILL_MS); input.step = '1'; input.value = hasValue ? String(value) : ''; input.placeholder = perField ? 'Use default' : '0'; input.ariaLabel = perField ? 'Wait after this field in milliseconds, blank uses default' : 'Default wait after each field in milliseconds';
   label.append(input, el('small', undefined, perField ? 'Leave blank to use the filling default.' : 'Applied after each included field is set and verified.')); return { node: label, read: () => { if (perField && input.value.trim() === '') return null; const parsed = Number(input.value); return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_WAIT_AFTER_FILL_MS ? parsed : 0; } };
 }
+const icons = {
+  form: 'M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8M8 12h8M8 16h4',
+  vault: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+  backup: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+  settings: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+};
+
+function icon(name: keyof typeof icons): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', icons[name]);
+  svg.append(path);
+  return svg;
+}
+
+function heading(name: keyof typeof icons, title: string): HTMLElement {
+  const node = el('h2');
+  node.append(icon(name), title);
+  return node;
+}
+
 function renderShell(): void {
   const availableIds = new Set(entries.map((entry) => entry.id));
   for (const id of selectedIds) if (!availableIds.has(id)) selectedIds.delete(id);
@@ -28,7 +52,13 @@ function renderShell(): void {
   backup.updateControls();
   sharing.updateControls();
   const editId = unlocked ? pendingEditId : undefined;
-  page.append(el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'), renderUnlock(), backup.card, settings, renderDraft(), renderLibrary(editId));
+  const header = el('header');
+  header.append(icon('form'), el('h1', 'title', 'Saved fillings'), el('p', 'muted', 'Values and reusable file paths are encrypted locally. The vault has no passphrase recovery.'));
+  const overview = el('div', 'overview');
+  const sidebar = el('div', 'sidebar');
+  sidebar.append(renderUnlock(), backup.card);
+  overview.append(sidebar, settings);
+  page.append(header, overview, renderDraft(), renderLibrary(editId));
   app.append(page);
   if (editId) {
     pendingEditId = undefined;
@@ -55,7 +85,7 @@ function createTransferControls(kind: 'backup' | 'sharing'): { card: HTMLElement
   actions.append(exportButton);
   if (clearButton) actions.append(clearButton);
   actions.append(importButton, picker);
-  card.append(shared ? el('h3', undefined, 'Share fillings') : el('h2', undefined, 'Backup'), help, lockedHelp, actions, feedback);
+  card.append(shared ? el('h3', undefined, 'Share fillings') : heading('backup', 'Backup'), help, lockedHelp, actions, feedback);
 
   let busy = false;
   const updateControls = (): void => {
@@ -119,7 +149,7 @@ function createTransferControls(kind: 'backup' | 'sharing'): { card: HTMLElement
 const backup = createTransferControls('backup');
 const sharing = createTransferControls('sharing');
 function createSubmissionPromptForm(): HTMLFormElement {
-  const form = el('form', 'stack');
+  const form = el('form', 'preference');
   const showPrompt = el('input');
   showPrompt.type = 'checkbox';
   const toggle = el('label', 'check-row');
@@ -132,7 +162,10 @@ function createSubmissionPromptForm(): HTMLFormElement {
   seconds.step = '1';
   seconds.required = true;
   const duration = el('label', 'editor-field', 'Dismiss prompt after (seconds)');
-  duration.append(seconds, el('small', undefined, `Default duration is ${DEFAULT_SUBMISSION_PROMPT_SECONDS} seconds.`));
+  duration.append(seconds);
+  const help = el('small', 'muted', `Default duration is ${DEFAULT_SUBMISSION_PROMPT_SECONDS} seconds.`);
+  help.id = 'prompt-duration-help';
+  seconds.setAttribute('aria-describedby', help.id);
 
   const save = el('button', 'button', 'Save prompt settings');
   save.type = 'submit';
@@ -140,7 +173,7 @@ function createSubmissionPromptForm(): HTMLFormElement {
   actions.append(duration, save);
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
-  form.append(toggle, actions, feedback);
+  form.append(toggle, actions, help, feedback);
 
   showPrompt.disabled = seconds.disabled = save.disabled = true;
   void getSubmissionPromptSettings().then((settings) => {
@@ -164,7 +197,7 @@ function createSubmissionPromptForm(): HTMLFormElement {
   return form;
 }
 function createFillOnSelectionSetting(): HTMLElement {
-  const setting = el('div', 'stack');
+  const setting = el('div', 'preference');
   const checkbox = el('input');
   checkbox.type = 'checkbox';
   checkbox.disabled = true;
@@ -197,11 +230,11 @@ function createFillOnSelectionSetting(): HTMLElement {
 }
 
 function createSettings(): HTMLElement {
-  const card = el('section', 'card');
+  const card = el('section', 'card settings');
   const disableAutoLock = el('input');
   disableAutoLock.type = 'checkbox';
   disableAutoLock.disabled = true;
-  const toggle = el('label', 'editor-toggle');
+  const toggle = el('label', 'check-row');
   toggle.append(disableAutoLock, document.createTextNode('Disable automatic vault locking'));
   const form = el('form', 'row');
   const label = el('label', 'editor-field', 'Lock vault after this many minutes of inactivity');
@@ -221,7 +254,9 @@ function createSettings(): HTMLElement {
   const feedback = el('div', 'small');
   feedback.setAttribute('role', 'status');
   form.append(label, save);
-  card.append(el('h2', undefined, 'Settings'), toggle, form, help, feedback, createFillOnSelectionSetting(), createSubmissionPromptForm());
+  const locking = el('div', 'preference');
+  locking.append(toggle, form, help, feedback);
+  card.append(heading('settings', 'Settings'), locking, createFillOnSelectionSetting(), createSubmissionPromptForm());
   void Promise.all([getVaultLockMinutes(), getVaultAutoLockDisabled()]).then(([value, disabled]) => {
     minutes.value = String(value);
     disableAutoLock.checked = disabled;
@@ -253,11 +288,12 @@ function createSettings(): HTMLElement {
 const settings = createSettings();
 function renderUnlock(): HTMLElement {
   const card = el('section', 'card');
+  card.append(heading('vault', 'Vault'));
   if (unlocked) {
     card.append(el('div', 'muted', 'Vault is unlocked.'));
     const lock = el('button', 'button', 'Lock vault');
     lock.addEventListener('click', () => void message('LOCK_VAULT').then(() => { unlocked = false; entries = []; draft = undefined; renderShell(); }));
-    card.append(el('div', 'row'), lock);
+    card.append(lock);
   } else card.append(createUnlockForm(() => void loadData()));
   return card;
 }
@@ -340,7 +376,7 @@ function renderLibrary(initialEditId?: string): HTMLElement {
   const wrap = el('section');
   let editingId = initialEditId;
   const header = el('div', 'row');
-  header.append(el('h2', undefined, 'Your fillings'));
+  header.append(heading('form', 'Your fillings'));
   const search = el('input');
   search.placeholder = 'Search by name, site, or path';
   const render = (): void => renderEntries(wrap, search.value, editingId, (id) => {
