@@ -53,6 +53,7 @@ try {
         throw "Tag $tag already exists on origin. Choose a new version."
     }
 
+    $manifestPaths = @('manifest.json', 'public/manifest.json')
     $localTag = & $git tag --list "$tag"
     if ($LASTEXITCODE -ne 0) {
         throw 'Could not list local tags.'
@@ -62,8 +63,59 @@ try {
         if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $commit) {
             throw "Local tag $tag points to a different commit. Choose a new version."
         }
+        foreach ($path in $manifestPaths) {
+            $manifestJson = & $git show "${tagCommit}:$path"
+            if ($LASTEXITCODE -ne 0 -or ($manifestJson | ConvertFrom-Json).version -cne "$nextVersion") {
+                throw "Local tag $tag does not contain version $nextVersion in $path. Choose a new version."
+            }
+        }
     }
     else {
+        $manifestChanges = foreach ($path in $manifestPaths) {
+            $status = & $git status --porcelain -- "$path"
+            if ($LASTEXITCODE -ne 0 -or $status) {
+                throw "Commit or discard local changes to $path before releasing."
+            }
+
+            $fullPath = Join-Path $PSScriptRoot $path
+            $original = [System.IO.File]::ReadAllText($fullPath)
+            $versionPattern = '(?m)^([ \t]*"version"[ \t]*:[ \t]*)"[^"\r\n]*"'
+            if ([regex]::Matches($original, $versionPattern).Count -ne 1) {
+                throw "Could not identify the version in $path."
+            }
+
+            $updated = $original -creplace $versionPattern, ('${1}"' + $nextVersion + '"')
+            if ($updated -cne $original) {
+                [pscustomobject] @{ Path = $fullPath; Original = $original; Updated = $updated }
+            }
+        }
+
+        if ($manifestChanges) {
+            try {
+                foreach ($change in $manifestChanges) {
+                    [System.IO.File]::WriteAllText($change.Path, $change.Updated)
+                }
+
+                & $git commit --only -m "Bump extension version to $nextVersion" -- @manifestPaths
+                if ($LASTEXITCODE -ne 0) {
+                    throw 'Could not commit the manifest version updates.'
+                }
+            }
+            catch {
+                foreach ($change in $manifestChanges) {
+                    if ([System.IO.File]::ReadAllText($change.Path) -ceq $change.Updated) {
+                        [System.IO.File]::WriteAllText($change.Path, $change.Original)
+                    }
+                }
+                throw
+            }
+
+            $commit = & $git rev-parse --verify HEAD
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Could not resolve the manifest version commit.'
+            }
+        }
+
         & $git tag "$tag" "$commit"
         if ($LASTEXITCODE -ne 0) {
             throw "Could not create tag $tag."
