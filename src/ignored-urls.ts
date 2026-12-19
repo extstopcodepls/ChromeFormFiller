@@ -2,6 +2,10 @@ export function exactUrlPattern(url: string): string {
   return url.replace(/[\\*]/g, '\\$&');
 }
 
+export function isUrlPattern(value: unknown): value is string {
+  return typeof value === 'string' && value.includes('*') && !/[\r\n]/.test(value);
+}
+
 export function urlPatternSource(pattern: string): string {
   const parts = [''];
   for (const [token] of pattern.matchAll(/\\[\\*]|\*+|[^*\\]+|\\/g)) {

@@ -24,6 +24,7 @@ describe('worker vault state', () => {
   let sessionSet: ReturnType<typeof vi.fn>;
   let sessionClear: ReturnType<typeof vi.fn>;
   let sendToTab: ReturnType<typeof vi.fn>;
+  let getTab: ReturnType<typeof vi.fn>;
   let startup: () => void;
   let getScripts: ReturnType<typeof vi.fn>;
   let registerScripts: ReturnType<typeof vi.fn>;
@@ -40,6 +41,7 @@ describe('worker vault state', () => {
     sessionSet = vi.fn(async (values) => { Object.assign(session, values); });
     sessionClear = vi.fn(async () => { for (const key of Object.keys(session)) delete session[key]; });
     sendToTab = vi.fn(async () => undefined);
+    getTab = vi.fn();
     getScripts = vi.fn(async () => []);
     registerScripts = vi.fn(async () => undefined);
     createAlarm = vi.fn();
@@ -60,11 +62,11 @@ describe('worker vault state', () => {
         getURL: (path: string) => `chrome-extension://test/${path}`,
         onStartup: { addListener: (listener: () => void) => { startup = listener; } }, onInstalled: event(),
       },
-      tabs: { query: vi.fn(async () => [{ id: 1 }]), sendMessage: sendToTab, onRemoved: event() },
+      tabs: { get: getTab, query: vi.fn(async () => [{ id: 1 }]), sendMessage: sendToTab, onRemoved: event() },
       action: { setBadgeText: vi.fn(async () => undefined), setBadgeBackgroundColor: vi.fn(async () => undefined) },
       permissions: { contains: vi.fn(async () => true), onAdded: event(), onRemoved: event() },
       scripting: { getRegisteredContentScripts: getScripts, registerContentScripts: registerScripts, executeScript: vi.fn(async () => undefined) },
-      debugger: { onDetach: event() },
+      debugger: { onDetach: event(), attach: vi.fn(async () => {}), detach: vi.fn(async () => {}), sendCommand: vi.fn(async () => ({})) },
       alarms: { create: createAlarm, clear: clearAlarm, onAlarm: { addListener: (listener: typeof onAlarm) => { onAlarm = listener; } } },
     });
     await import('../src/worker');
@@ -155,6 +157,53 @@ describe('worker vault state', () => {
     expect(await dispatch(matches, sender)).toMatchObject({ ok: true, matches: [] });
     expect(await dispatch({ ...matches, form: movedForm }, { tab: { id: 2, url: movedUrl } as chrome.tabs.Tab }))
       .toMatchObject({ ok: true, matches: [{ id: original.id, name: moved.name }] });
+  });
+
+  it('uses the saved URL pattern for listing, replay and export', async () => {
+    const origin = 'https://shop.example.test';
+    const form = {
+      origin, pathname: '/checkout/original', formId: 'checkout', formName: '',
+      actionOrigin: origin, actionPath: '/submit', method: 'POST', fingerprint: 'form',
+    };
+    const original = { id: 'checkout', name: 'Checkout', schemaVersion: 1, form, fields: [], createdAt: 1, updatedAt: 2 };
+    const backup = { format: 'form-filler-backup', version: 1, fillings: [original] };
+    local.config = { enabledOrigins: [origin] };
+    await dispatch(unlockMessage);
+    await dispatch({ type: 'IMPORT_BACKUP', requestId: 'seed', json: JSON.stringify(backup) }, optionsPage);
+    const pattern = `${origin}/checkout/*?step=\\*#summary`;
+    const edit = { type: 'UPDATE_FILLING', requestId: 'edit', id: original.id } as const;
+    expect(await dispatch({ ...edit, url: pattern }, optionsPage)).toMatchObject({ ok: true, filling: { urlPattern: pattern } });
+
+    const current = { ...form, pathname: '/checkout/' };
+    const url = `${origin}${current.pathname}?step=*#summary`;
+    const senderAt = (url: string) => ({ url, tab: { id: 1, url } as chrome.tabs.Tab });
+    const list: Message = { type: 'LIST_MATCHES', requestId: 'list', form: current, fields: [] };
+    const start: Message = { type: 'START_FILL', requestId: 'start', id: original.id, form: current, fields: [] };
+    expect(await dispatch(list, senderAt(url))).toMatchObject({ ok: true, matches: [{ id: original.id }] });
+    expect(await dispatch({ ...list, fields: undefined }, senderAt(url))).toMatchObject({ ok: true, matches: [{ id: original.id }] });
+    expect(await dispatch({ ...list, form: { ...current, formId: 'unrelated' } }, senderAt(url))).toMatchObject({ ok: true, matches: [] });
+    expect(await dispatch(list, senderAt(url.replace('step=*', 'step=1')))).toMatchObject({ ok: true, matches: [] });
+    expect(await dispatch(start, senderAt(url.replace('#summary', '#other')))).toMatchObject({ ok: false, error: 'Saved filling does not match this form.' });
+    getTab.mockResolvedValueOnce({ url: url.replace('#summary', '#other') });
+    expect(await dispatch(start, senderAt(url))).toMatchObject({ ok: false, error: 'The page changed before filling started.' });
+    getTab.mockResolvedValueOnce({ url });
+    expect(await dispatch(start, senderAt(url))).toMatchObject({ ok: true, fill: { status: 'completed' } });
+
+    const exported = await dispatch({ type: 'EXPORT_BACKUP', requestId: 'backup' }, optionsPage);
+    if (!exported.ok || !exported.backup) throw new Error('Could not export the filling pattern.');
+    expect(exported.backup.fillings[0].urlPattern).toBe(pattern);
+    await dispatch({ ...edit, url: '*' }, optionsPage);
+    const otherOrigin = 'https://other.example.test';
+    const otherList = { ...list, form: { ...current, origin: otherOrigin } };
+    const otherSender = senderAt(`${otherOrigin}${current.pathname}`);
+    expect(await dispatch(otherList, otherSender)).toMatchObject({ ok: false, error: 'This site is not authorized.' });
+    local.config = { enabledOrigins: [origin, otherOrigin] };
+    expect(await dispatch(otherList, otherSender)).toMatchObject({ ok: true, matches: [{ id: original.id }] });
+    expect(await dispatch({ ...edit, url: `${origin}${form.pathname}` }, optionsPage)).toMatchObject({ ok: true, filling: { urlPattern: undefined } });
+    expect(await dispatch(list, senderAt(url))).toMatchObject({ ok: true, matches: [] });
+    await dispatch({ type: 'DELETE_FILLING', requestId: 'delete', id: original.id });
+    expect(await dispatch({ type: 'IMPORT_BACKUP', requestId: 'restore', json: JSON.stringify(exported.backup) }, optionsPage)).toMatchObject({ ok: true, importedCount: 1 });
+    expect(await dispatch(list, senderAt(url))).toMatchObject({ ok: true, matches: [{ id: original.id }] });
   });
 
   it('shares only selected fillings and imports them without restoring local file paths', async () => {

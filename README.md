@@ -25,7 +25,7 @@ Select **Disable automatic vault locking** in **Settings** to keep an unlocked v
 
 Enable **Fill immediately when selecting a saved filling in the floating panel** in **Settings** to apply a saved filling with one click. The option is off by default, so clicking a saved filling opens its preview.
 
-Under **Your fillings**, select **Edit** to change a filling's name, URL, or field values. Enter a full HTTP or HTTPS URL. The extension matches the site and path and checks that the form is compatible. Query parameters and fragments are ignored. Wildcards are available in **Edit ignored URLs**.
+Under **Your fillings**, select **Edit** to change a filling's name, URL, or field values. A plain HTTP or HTTPS URL matches the site and path. A pattern such as `https://example.test/checkout/*` matches the full browser URL, including its query and fragment. Use `*` for any sequence of characters, including an empty one, and `\*` for a literal asterisk. A filling is available only on enabled sites with compatible forms.
 
 On the **Saved fillings** page, unlock the vault and use **Backup → Export JSON** to download your saved fillings. The file is unencrypted and may contain sensitive values and local file paths. To restore the fillings, unlock the destination vault and choose **Backup → Import JSON**. Import encrypts the restored fillings with the destination vault's key and skips IDs that are already present.
 

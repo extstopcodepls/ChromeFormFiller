@@ -3,7 +3,7 @@ import type { Message, Response } from './messages';
 import { isMessage } from './messages';
 import { createVault, decryptRecord, encryptRecord, fromSessionKey, toSessionKey, unlockVault, type Envelope, type VaultMeta } from './crypto';
 import { addEntryEnvelopes, deleteDraftEnvelope, deleteEntryEnvelope, getConfig, getDraftEnvelope, getDraftIds, getEntryEnvelope, getEntryIds, getFillOnSelection, getIgnoredUrlPatterns, getSession, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, getVaultMeta, MINUTE_MS, removeLocal, setConfig, setDraftEnvelope, setDraftIds, setEntryEnvelope, setEntryIds, setIgnoredUrlPatterns, setSession, setVaultAutoLockDisabled, setVaultLockMinutes, setVaultMeta } from './storage';
-import { exactUrlPattern, urlPatternSource } from './ignored-urls';
+import { exactUrlPattern, isUrlPattern, urlPatternSource } from './ignored-urls';
 import { explainSnapshotMatch, fieldMatchKeys, matchesForForm, matchesForSnapshot, suggestedName, sameForm } from './matching';
 import { normalizeWaitAfterFillMs, normalizeWaitAfterFillOverrideMs } from './delay';
 import { captureFilePaths, replay, safeDebugReason } from './replay';
@@ -127,11 +127,11 @@ async function pendingSubmissionForTab(key: Uint8Array, tabId: number | undefine
   const drafts = await pendingDrafts(key);
   return drafts.find((draft) => draft.submissionObserved && draft.sourceTabId === tabId && (!origin || draft.form.origin === origin));
 }
-async function saveDraft(snapshot: FormSnapshot, tabId: number | undefined, submissionObserved: boolean): Promise<string> {
+async function saveDraft(snapshot: FormSnapshot, tabId: number | undefined, submissionObserved: boolean, pageUrl?: string): Promise<string> {
   const key = await requireKey();
   const encoded = new TextEncoder().encode(JSON.stringify(snapshot));
   if (encoded.byteLength > MAX_CAPTURE) throw new Error('This form snapshot is larger than the 1 MiB limit.');
-  const now = Date.now(); const draft: PendingDraft = { ...snapshot, id: crypto.randomUUID(), sourceTabId: tabId, submissionObserved, expiresAt: now + DRAFT_TTL };
+  const now = Date.now(); const draft: PendingDraft = { ...snapshot, id: crypto.randomUUID(), sourceTabId: tabId, pageUrl, submissionObserved, expiresAt: now + DRAFT_TTL };
   const ids = await getDraftIds(); const old = await pendingDrafts(key);
   const nextIds = [draft.id, ...ids.filter((id) => old.some((item) => item.id === id))].slice(0, 20);
   for (const id of ids.slice(19)) await deleteDraftEnvelope(id);
@@ -190,8 +190,11 @@ async function finishPendingEnable(addedPatterns: string[] = []): Promise<void> 
 
 async function withTabQueue<T>(tabId: number, operation: () => Promise<T>): Promise<T> {
   const previous = queues.get(tabId) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(operation);
-  queues.set(tabId, current.finally(() => { if (queues.get(tabId) === current) queues.delete(tabId); }));
+  const current = previous.then(operation);
+  const tail = current.catch(() => undefined).finally(() => {
+    if (queues.get(tabId) === tail) queues.delete(tabId);
+  });
+  queues.set(tabId, tail);
   return current;
 }
 async function enableDomReplay(cdp: (method: string, params?: Record<string, unknown>) => Promise<any>): Promise<void> {
@@ -372,7 +375,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       return { ok: true, requestId: message.requestId, draftId: draft?.id, pendingForm: draft?.form, submissionPromptSeconds: prompt.seconds };
     });
   }
-  if (message.type === 'LIST_MATCHES') { if (sender.tab && (senderOrigin !== message.form.origin || !(await enabled(message.form.origin)))) throw new Error('This site is not authorized.'); const candidates = await allEntries(key); const current = message.fields ? { form: message.form, fields: message.fields } : undefined; const matches = current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form); if (current) { for (const candidate of candidates) await debugLog('match.candidate', { tabId, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) }); } await debugLog('matches.listed', { tabId, formIndex: message.form.formIndex, fingerprint: message.form.fingerprint, candidateCount: candidates.length, count: matches.length, matchedEntryIds: matches.map((entry) => entry.id) }); return { ok: true, requestId: message.requestId, matches: matches.map((entry) => ({ id: entry.id, name: entry.name, lastUsedAt: entry.lastUsedAt, updatedAt: entry.updatedAt, fieldCount: entry.fields.filter((field) => field.included).length, preview: entry.fields.filter((field) => field.included).map((field) => ({ key: field.descriptor.key, label: field.descriptor.label || field.descriptor.name || field.descriptor.kind, kind: field.descriptor.kind, id: field.descriptor.id, name: field.descriptor.name, index: field.descriptor.index, matchKeys: fieldMatchKeys(field.descriptor), value: fieldSummary(field) })) })) }; }
+  if (message.type === 'LIST_MATCHES') { if (sender.tab && (senderOrigin !== message.form.origin || !(await enabled(message.form.origin)))) throw new Error('This site is not authorized.'); const candidates = await allEntries(key); const current = message.fields ? { form: message.form, fields: message.fields } : undefined; const matches = current ? matchesForSnapshot(candidates, current, pageUrl) : matchesForForm(candidates, message.form, pageUrl); if (current) { for (const candidate of candidates) await debugLog('match.candidate', { tabId, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current, pageUrl) }); } await debugLog('matches.listed', { tabId, formIndex: message.form.formIndex, fingerprint: message.form.fingerprint, candidateCount: candidates.length, count: matches.length, matchedEntryIds: matches.map((entry) => entry.id) }); return { ok: true, requestId: message.requestId, matches: matches.map((entry) => ({ id: entry.id, name: entry.name, lastUsedAt: entry.lastUsedAt, updatedAt: entry.updatedAt, fieldCount: entry.fields.filter((field) => field.included).length, preview: entry.fields.filter((field) => field.included).map((field) => ({ key: field.descriptor.key, label: field.descriptor.label || field.descriptor.name || field.descriptor.kind, kind: field.descriptor.kind, id: field.descriptor.id, name: field.descriptor.name, index: field.descriptor.index, matchKeys: fieldMatchKeys(field.descriptor), value: fieldSummary(field) })) })) }; }
   if (message.type === 'CAPTURE_FORM' || message.type === 'SUBMISSION_OBSERVED') {
     const submission = message.type === 'SUBMISSION_OBSERVED';
     if (sender.tab && (originFromUrl(pageUrl) !== message.form.form.origin || !(await enabled(message.form.form.origin)))) throw new Error('This site is not authorized.');
@@ -392,7 +395,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     if (!captured) return ignored;
     const draftId = await withEntries(async () => {
       if (await isIgnoredUrl(pageUrl)) return undefined;
-      return saveDraft(captured, tabId, submission);
+      return saveDraft(captured, tabId, submission, originFromUrl(pageUrl) ? pageUrl : undefined);
     });
     if (!draftId) return ignored;
     if (!submission) {
@@ -428,7 +431,9 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     if (message.url !== undefined && sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) {
       throw new Error('Change the URL from the saved fillings page.');
     }
-    const address = message.url === undefined ? undefined : parseFillingUrl(message.url);
+    const url = typeof message.url === 'string' ? message.url.trim() : message.url;
+    const urlPattern = isUrlPattern(url) ? url : undefined;
+    const address = url === undefined || urlPattern !== undefined ? undefined : parseFillingUrl(url);
     const envelope = await getEntryEnvelope(message.id);
     if (!envelope) throw new Error('Saved filling not found.');
     const old = await decryptRecord<SavedFilling>(key, envelope);
@@ -447,6 +452,7 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
       ...old,
       name: message.name?.trim() || old.name,
       form: address ? { ...old.form, ...address } : old.form,
+      urlPattern: url === undefined ? old.urlPattern : urlPattern,
       fields: message.fieldOrder ? [...reorderedFields, ...updatedFields.filter((field) => !orderedKeys.has(field.descriptor.key))] : updatedFields,
       waitAfterFillMs: message.waitAfterFillMs === undefined ? old.waitAfterFillMs : normalizeWaitAfterFillMs(message.waitAfterFillMs),
       updatedAt: Date.now(),
@@ -464,11 +470,16 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     const candidates = await allEntries(key);
     const current = message.fields ? { form: message.form, fields: message.fields } : undefined;
     if (current) {
-      for (const candidate of candidates) await debugLog('fill.match.candidate', { tabId, requestedEntryId: message.id, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current) });
+      for (const candidate of candidates) await debugLog('fill.match.candidate', { tabId, requestedEntryId: message.id, entryId: candidate.id, entryName: candidate.name, ...explainSnapshotMatch(candidate, current, pageUrl) });
     }
-    const entry = (current ? matchesForSnapshot(candidates, current) : matchesForForm(candidates, message.form)).find((item) => item.id === message.id);
+    const entry = (current ? matchesForSnapshot(candidates, current, pageUrl) : matchesForForm(candidates, message.form, pageUrl)).find((item) => item.id === message.id);
     if (!entry) throw new Error('Saved filling does not match this form.');
-    const fill = await withTabQueue(tabId, () => cdpReplay(tabId, entry, message.form));
+    const fill = await withTabQueue(tabId, async () => {
+      if (entry.urlPattern !== undefined && (await chrome.tabs.get(tabId)).url !== pageUrl) {
+        throw new Error('The page changed before filling started.');
+      }
+      return cdpReplay(tabId, entry, message.form);
+    });
     await withEntries(async () => {
       if (dataKey !== key) return;
       const envelope = await getEntryEnvelope(entry.id);

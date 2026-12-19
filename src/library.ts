@@ -1,6 +1,7 @@
 import './ui.css';
 import './library.css';
 import { newRequestId, sendMessage } from './messages';
+import { matchesForForm } from './matching';
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
 import { filePathStatus } from './replay';
 import { DEFAULT_SUBMISSION_PROMPT_SECONDS, getFillOnSelection, getSubmissionPromptSettings, getVaultAutoLockDisabled, getVaultLockMinutes, MAX_SUBMISSION_PROMPT_SECONDS, setFillOnSelection, setSubmissionPromptSettings } from './storage';
@@ -299,7 +300,7 @@ function renderUnlock(): HTMLElement {
 }
 function renderDraft(): HTMLElement { const card = el('section', `card draft${draft ? '' : ''}`); if (!draft) { card.hidden = true; return card; } card.append(el('h2', undefined, draft.submissionObserved ? 'Save this filling?' : 'Review captured filling'), el('p', 'muted', draft.basedOnEarlierSnapshot ? `This snapshot was captured at ${new Date(draft.capturedAt).toLocaleString()}; recent changes may be missing.` : 'This is a submission attempt, not proof that the server accepted it.'));
   const name = document.createElement('input'); name.value = `${draft.form.origin.replace(/^https?:\/\//, '')}${draft.form.pathname === '/' ? '' : draft.form.pathname}`; name.ariaLabel = 'Filling name'; const nameLabel = el('label', 'field'); nameLabel.append(el('span', undefined, 'Name')); nameLabel.append(name); const delay = waitInput(); card.append(nameLabel, delay.node);
-  const fields = fieldChecklist(draft.fields); card.append(fields.node); const row = el('div', 'row'); const save = el('button', 'button primary', 'Save new'); save.addEventListener('click', () => void saveDraft(name.value, fields.excluded(), delay.read() ?? 0, fields.waits())); const update = el('button', 'button', 'Update an existing match'); update.addEventListener('click', () => { const matching = entries.find((entry) => entry.form.origin === draft!.form.origin && entry.form.pathname === draft!.form.pathname && entry.form.fingerprint === draft!.form.fingerprint); if (!matching) { card.append(show('No existing matching filling is available.')); return; } void message('UPDATE_FILLING', { id: matching.id, name: name.value, excludedKeys: fields.excluded(), waitAfterFillMs: delay.read() ?? 0, fieldWaitAfterFillMs: fields.waits() }).then((response) => { if (response.ok) { draft = undefined; void loadData(); } else card.append(show(response.error)); }); }); const dismiss = el('button', 'button danger', 'Dismiss'); dismiss.addEventListener('click', () => void message('DISMISS_DRAFT', { id: draft!.id }).then(() => { draft = undefined; renderShell(); })); const never = el('button', 'button danger', 'Never offer for this form'); never.addEventListener('click', () => void message('IGNORE_FORM', { form: draft!.form }).then((response) => { if (response.ok) { draft = undefined; void loadData(); } else card.append(show(response.error)); })); row.append(save, update, dismiss, never); card.append(row); return card; }
+  const fields = fieldChecklist(draft.fields); card.append(fields.node); const row = el('div', 'row'); const save = el('button', 'button primary', 'Save new'); save.addEventListener('click', () => void saveDraft(name.value, fields.excluded(), delay.read() ?? 0, fields.waits())); const update = el('button', 'button', 'Update an existing match'); update.addEventListener('click', () => { const current = draft!; const matching = entries.find((entry) => entry.urlPattern === undefined && entry.form.origin === current.form.origin && entry.form.pathname === current.form.pathname && entry.form.fingerprint === current.form.fingerprint) ?? matchesForForm(entries, current.form, current.pageUrl)[0]; if (!matching) { card.append(show('No existing matching filling is available.')); return; } void message('UPDATE_FILLING', { id: matching.id, name: name.value, excludedKeys: fields.excluded(), waitAfterFillMs: delay.read() ?? 0, fieldWaitAfterFillMs: fields.waits() }).then((response) => { if (response.ok) { draft = undefined; void loadData(); } else card.append(show(response.error)); }); }); const dismiss = el('button', 'button danger', 'Dismiss'); dismiss.addEventListener('click', () => void message('DISMISS_DRAFT', { id: draft!.id }).then(() => { draft = undefined; renderShell(); })); const never = el('button', 'button danger', 'Never offer for this form'); never.addEventListener('click', () => void message('IGNORE_FORM', { form: draft!.form }).then((response) => { if (response.ok) { draft = undefined; void loadData(); } else card.append(show(response.error)); })); row.append(save, update, dismiss, never); card.append(row); return card; }
 function fieldChecklist(fields: CapturedField[]): { node: HTMLElement; excluded: () => string[]; waits: () => Record<string, number | null> } {
   const node = el('div', 'fields');
   const checks: { key: string; check: HTMLInputElement }[] = [];
@@ -367,12 +368,13 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
   name.ariaLabel = 'Filling name';
   const nameLabel = el('label', 'editor-field');
   nameLabel.append(el('span', undefined, 'Name'), name);
-  const savedUrl = `${entry.form.origin}${entry.form.pathname}`;
+  const savedUrl = fillingUrl(entry);
   const url = el('input');
-  url.type = 'url';
+  url.inputMode = 'url';
+  url.spellcheck = false;
   url.value = savedUrl;
   const urlLabel = el('label', 'editor-field');
-  const urlHelp = el('small', undefined, 'Matching uses the site and path. Query parameters and fragments are ignored.');
+  const urlHelp = el('small', undefined, 'Use * for any sequence of characters or \\* for a literal asterisk. Patterns match the full URL. Plain URLs match the site and path.');
   urlHelp.id = 'filling-url-help';
   url.setAttribute('aria-describedby', urlHelp.id);
   urlLabel.append(el('span', undefined, 'URL'), url);
@@ -428,6 +430,10 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
   editor.append(fields, actions, feedback);
   return editor;
 }
+function fillingUrl(entry: SavedFilling): string {
+  return entry.urlPattern ?? `${entry.form.origin}${entry.form.pathname}`;
+}
+
 function renderLibrary(initialEditId?: string): HTMLElement {
   const wrap = el('section');
   let editingId = initialEditId;
@@ -462,7 +468,7 @@ function renderLibrary(initialEditId?: string): HTMLElement {
 function renderEntries(wrap: HTMLElement, query: string, editingId: string | undefined, setEditing: (id?: string) => void): void {
   wrap.querySelectorAll('.entry-card').forEach((node) => node.remove());
   const normalized = query.toLowerCase();
-  const visible = entries.filter((entry) => `${entry.name} ${entry.form.origin} ${entry.form.pathname}`.toLowerCase().includes(normalized));
+  const visible = entries.filter((entry) => `${entry.name} ${fillingUrl(entry)}`.toLowerCase().includes(normalized));
   if (!visible.length) {
     wrap.append(el('div', 'card entry-card muted', entries.length ? 'No fillings match your search.' : 'No saved fillings yet.'));
     return;
@@ -484,7 +490,7 @@ function renderEntries(wrap: HTMLElement, query: string, editingId: string | und
     });
     label.append(select, entry.name);
     title.append(label);
-    copy.append(title, el('small', undefined, `${entry.form.origin}${entry.form.pathname} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`));
+    copy.append(title, el('small', undefined, `${fillingUrl(entry)} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`));
     const actions = el('div', 'row');
     const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit');
     edit.disabled = editingId === entry.id;

@@ -86,6 +86,8 @@ export interface SavedFilling {
   schemaVersion: 1;
   name: string;
   form: FormIdentity;
+  /** Full browser URL pattern when the filling uses wildcard matching. */
+  urlPattern?: string;
   fields: CapturedField[];
   createdAt: number;
   updatedAt: number;
@@ -96,6 +98,7 @@ export interface SavedFilling {
 
 export interface PendingDraft extends FormSnapshot {
   id: string;
+  pageUrl?: string;
   sourceTabId?: number;
   sourceDocumentId?: string;
   submissionObserved: boolean;

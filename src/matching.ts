@@ -1,4 +1,5 @@
 import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldMatchStrategy, FormIdentity, FormStructure, MatchField, SavedFilling } from './types';
+import { urlPatternSource } from './ignored-urls';
 
 interface FieldCandidateSummary {
   fieldIndex: number;
@@ -34,6 +35,7 @@ export interface SnapshotMatchTrace {
   form: {
     origin: boolean;
     pathname: boolean;
+    url: boolean;
     fingerprint: boolean;
     formId: 'match' | 'different' | 'unavailable';
     formName: 'match' | 'different' | 'unavailable';
@@ -53,23 +55,40 @@ const strategyOrder: FieldMatchStrategy[] = ['id', 'name', 'label', 'position'];
 const textLikeKinds = new Set<ControlKind>(['text', 'search', 'email', 'url', 'tel', 'textarea', 'number', 'date', 'time', 'month', 'week', 'datetime-local']);
 
 function sameFormMetadata(a: FormIdentity, b: FormIdentity): boolean {
-  if (a.origin !== b.origin || a.pathname !== b.pathname) return false;
   const samePosition = a.formIndex !== undefined && b.formIndex !== undefined && a.formIndex === b.formIndex;
   if (a.formId && b.formId && a.formId !== b.formId && !samePosition) return false;
   if (a.formName && b.formName && a.formName !== b.formName && !samePosition) return false;
   return true;
 }
 
+function samePage(a: Pick<FormIdentity, 'origin' | 'pathname'>, b: FormIdentity): boolean {
+  return a.origin === b.origin && a.pathname === b.pathname;
+}
+
+function matchesPage(entry: SavedFilling, form: FormIdentity, pageUrl?: string): boolean {
+  if (entry.urlPattern === undefined) return samePage(entry.form, form);
+  if (!pageUrl) return false;
+  try {
+    const url = new URL(pageUrl);
+    return (url.protocol === 'https:' || url.protocol === 'http:')
+      && samePage(url, form)
+      && new RegExp(urlPatternSource(entry.urlPattern)).test(pageUrl);
+  } catch {
+    return false;
+  }
+}
+
 export function sameForm(a: FormIdentity, b: FormIdentity): boolean {
-  return a.fingerprint === b.fingerprint && sameFormMetadata(a, b);
+  return a.fingerprint === b.fingerprint && samePage(a, b) && sameFormMetadata(a, b);
 }
 
 function byRecentUse(a: SavedFilling, b: SavedFilling): number {
   return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || b.updatedAt - a.updatedAt;
 }
 
-export function matchesForForm(entries: SavedFilling[], form: FormIdentity): SavedFilling[] {
-  return entries.filter((entry) => sameForm(entry.form, form)).sort(byRecentUse);
+export function matchesForForm(entries: SavedFilling[], form: FormIdentity, pageUrl?: string): SavedFilling[] {
+  return entries.filter((entry) => entry.form.fingerprint === form.fingerprint
+    && matchesPage(entry, form, pageUrl) && sameFormMetadata(entry.form, form)).sort(byRecentUse);
 }
 
 function compatibleKind(saved: ControlKind, current: ControlKind): boolean {
@@ -175,9 +194,10 @@ function comparison(valueA: string, valueB: string): 'match' | 'different' | 'un
 }
 
 /** A value-free explanation intended for opt-in diagnostic logging. */
-export function explainSnapshotMatch(saved: SavedFilling, current: FormStructure): SnapshotMatchTrace {
+export function explainSnapshotMatch(saved: SavedFilling, current: FormStructure, pageUrl?: string): SnapshotMatchTrace {
   const samePosition = saved.form.formIndex !== undefined && current.form.formIndex !== undefined && saved.form.formIndex === current.form.formIndex;
-  const metadataCompatible = sameFormMetadata(saved.form, current.form);
+  const url = matchesPage(saved, current.form, pageUrl);
+  const metadataCompatible = url && sameFormMetadata(saved.form, current.form);
   const fingerprint = saved.form.fingerprint === current.form.fingerprint;
   const fields = saved.fields.map((field, index) => explainFieldMatch(field, current.fields, index));
   const structureCompatible = compatibleFieldStructure(saved, current);
@@ -186,6 +206,7 @@ export function explainSnapshotMatch(saved: SavedFilling, current: FormStructure
     form: {
       origin: saved.form.origin === current.form.origin,
       pathname: saved.form.pathname === current.form.pathname,
+      url,
       fingerprint,
       formId: comparison(saved.form.formId, current.form.formId),
       formName: comparison(saved.form.formName, current.form.formName),
@@ -196,8 +217,9 @@ export function explainSnapshotMatch(saved: SavedFilling, current: FormStructure
   };
 }
 
-export function matchesForSnapshot(entries: SavedFilling[], current: FormStructure): SavedFilling[] {
-  return entries.filter((entry) => sameFormMetadata(entry.form, current.form) && compatibleFieldStructure(entry, current)).sort(byRecentUse);
+export function matchesForSnapshot(entries: SavedFilling[], current: FormStructure, pageUrl?: string): SavedFilling[] {
+  return entries.filter((entry) => matchesPage(entry, current.form, pageUrl)
+    && sameFormMetadata(entry.form, current.form) && compatibleFieldStructure(entry, current)).sort(byRecentUse);
 }
 
 export function suggestedName(form: FormIdentity, fields: number): string {

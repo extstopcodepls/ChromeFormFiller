@@ -1,4 +1,5 @@
 import { MAX_WAIT_AFTER_FILL_MS } from './delay';
+import { isUrlPattern } from './ignored-urls';
 import type { CapturedField, ControlKind, FieldDescriptor, FieldMatchKey, FieldValue, FileReference, FormIdentity, SavedFilling } from './types';
 
 export interface FillingsBackup {
@@ -102,6 +103,7 @@ function isField(value: unknown): value is CapturedField {
 function isFilling(value: unknown): value is SavedFilling {
   return isRecord(value) && value.schemaVersion === 1 && isString(value.id) && value.id.length > 0
     && isString(value.name) && isForm(value.form) && Array.isArray(value.fields) && value.fields.every(isField)
+    && (value.urlPattern === undefined || isUrlPattern(value.urlPattern))
     && isNonnegativeInteger(value.createdAt) && isNonnegativeInteger(value.updatedAt)
     && (value.lastUsedAt === undefined || isNonnegativeInteger(value.lastUsedAt)) && isWait(value.waitAfterFillMs);
 }
