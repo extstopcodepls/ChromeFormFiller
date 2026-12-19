@@ -361,7 +361,25 @@ function renderValueEditor(field: CapturedField, showLabel = true): { node: HTML
   return { node: label, read: () => field.value.tag === 'options' ? { tag: 'options', values: input.value.split(',').map((value) => value.trim()).filter(Boolean) } : field.value.tag === 'radio' ? { tag: 'radio', value: input.value || null } : { tag: 'text', value: input.value } };
 }
 function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLElement {
-  const editor = el('div', 'editor'); const name = document.createElement('input'); name.value = entry.name; name.ariaLabel = 'Filling name'; const nameLabel = el('label', 'editor-field'); nameLabel.append(el('span', undefined, 'Name'), name); const delay = waitInput(entry.waitAfterFillMs); editor.append(nameLabel, delay.node);
+  const editor = el('div', 'editor');
+  const name = el('input');
+  name.value = entry.name;
+  name.ariaLabel = 'Filling name';
+  const nameLabel = el('label', 'editor-field');
+  nameLabel.append(el('span', undefined, 'Name'), name);
+  const savedUrl = `${entry.form.origin}${entry.form.pathname}`;
+  const url = el('input');
+  url.type = 'url';
+  url.value = savedUrl;
+  const urlLabel = el('label', 'editor-field');
+  const urlHelp = el('small', undefined, 'Matching uses the site and path. Query parameters and fragments are ignored.');
+  urlHelp.id = 'filling-url-help';
+  url.setAttribute('aria-describedby', urlHelp.id);
+  urlLabel.append(el('span', undefined, 'URL'), url);
+  const delay = waitInput(entry.waitAfterFillMs);
+  const urlField = el('div', 'editor-field');
+  urlField.append(urlLabel, urlHelp);
+  editor.append(nameLabel, urlField, delay.node);
   editor.append(el('p', 'muted small', 'Arrange fields in the order they should be filled.'));
   const fields = el('div', 'editor-fields'); const values = new Map<string, () => FieldValue>(); const included = new Map<string, HTMLInputElement>();
   const fieldOrder = [...entry.fields]; const rows = new Map<string, HTMLElement>(); const moveButtons = new Map<string, { up: HTMLButtonElement; down: HTMLButtonElement }>();
@@ -370,7 +388,45 @@ function renderEntryEditor(entry: SavedFilling, onCancel: () => void): HTMLEleme
   const fieldWaits = new Map<string, () => number | null>();
   for (const field of fieldOrder) { const row = el('div', 'editor-field-row'); const header = el('div', 'editor-field-header'); header.append(el('strong', 'editor-field-name', fieldLabel(field))); const toggle = el('label', 'editor-toggle'); const check = document.createElement('input'); check.type = 'checkbox'; check.checked = field.included; toggle.append(check, document.createTextNode('Use in filling')); const valueEditor = renderValueEditor(field, false); const fieldDelay = waitInput(field.waitAfterFillMs, true); const controls = el('div', 'editor-reorder'); const up = el('button', 'button reorder-button', '↑'); up.type = 'button'; up.ariaLabel = `Move ${fieldLabel(field)} up`; up.title = up.ariaLabel; const down = el('button', 'button reorder-button', '↓'); down.type = 'button'; down.ariaLabel = `Move ${fieldLabel(field)} down`; down.title = down.ariaLabel; up.addEventListener('click', () => moveField(field.descriptor.key, -1)); down.addEventListener('click', () => moveField(field.descriptor.key, 1)); controls.append(up, down); header.append(toggle, controls); row.append(header, valueEditor.node, fieldDelay.node); fields.append(row); rows.set(field.descriptor.key, row); moveButtons.set(field.descriptor.key, { up, down }); values.set(field.descriptor.key, valueEditor.read); included.set(field.descriptor.key, check); fieldWaits.set(field.descriptor.key, fieldDelay.read); }
   updateMoveButtons();
-  editor.append(fields); const actions = el('div', 'row'); const save = el('button', 'button primary', 'Save changes'); save.addEventListener('click', () => { const fieldValues: Record<string, FieldValue> = {}; const fieldWaitAfterFillMs: Record<string, number | null> = {}; const excludedKeys: string[] = []; for (const field of fieldOrder) { fieldValues[field.descriptor.key] = values.get(field.descriptor.key)!(); fieldWaitAfterFillMs[field.descriptor.key] = fieldWaits.get(field.descriptor.key)!(); if (!included.get(field.descriptor.key)!.checked) excludedKeys.push(field.descriptor.key); } save.disabled = true; void message('UPDATE_FILLING', { id: entry.id, name: name.value, fieldValues, excludedKeys, fieldOrder: fieldOrder.map((field) => field.descriptor.key), waitAfterFillMs: delay.read() ?? 0, fieldWaitAfterFillMs }).then((response) => { if (response.ok) void loadData(); else { save.disabled = false; editor.append(show(response.error)); } }); }); const cancel = el('button', 'button', 'Cancel'); cancel.addEventListener('click', onCancel); actions.append(save, cancel); editor.append(actions); return editor;
+  const actions = el('div', 'row');
+  const save = el('button', 'button primary', 'Save changes');
+  const feedback = show('');
+  feedback.setAttribute('role', 'status');
+  feedback.hidden = true;
+  save.addEventListener('click', async () => {
+    const fieldValues: Record<string, FieldValue> = {};
+    const fieldWaitAfterFillMs: Record<string, number | null> = {};
+    const excludedKeys: string[] = [];
+    for (const field of fieldOrder) {
+      const key = field.descriptor.key;
+      fieldValues[key] = values.get(key)!();
+      fieldWaitAfterFillMs[key] = fieldWaits.get(key)!();
+      if (!included.get(key)!.checked) excludedKeys.push(key);
+    }
+    save.disabled = true;
+    feedback.hidden = true;
+    const response = await message('UPDATE_FILLING', {
+      id: entry.id,
+      name: name.value,
+      url: url.value === savedUrl ? undefined : url.value,
+      fieldValues,
+      excludedKeys,
+      fieldOrder: fieldOrder.map((field) => field.descriptor.key),
+      waitAfterFillMs: delay.read() ?? 0,
+      fieldWaitAfterFillMs,
+    });
+    if (response.ok) void loadData();
+    else {
+      save.disabled = false;
+      feedback.hidden = false;
+      feedback.textContent = response.error;
+    }
+  });
+  const cancel = el('button', 'button', 'Cancel');
+  cancel.addEventListener('click', onCancel);
+  actions.append(save, cancel);
+  editor.append(fields, actions, feedback);
+  return editor;
 }
 function renderLibrary(initialEditId?: string): HTMLElement {
   const wrap = el('section');
@@ -430,7 +486,7 @@ function renderEntries(wrap: HTMLElement, query: string, editingId: string | und
     title.append(label);
     copy.append(title, el('small', undefined, `${entry.form.origin}${entry.form.pathname} · ${entry.fields.filter((field) => field.included).length} included fields · updated ${new Date(entry.updatedAt).toLocaleDateString()}`));
     const actions = el('div', 'row');
-    const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit values');
+    const edit = el('button', 'button', editingId === entry.id ? 'Editing…' : 'Edit');
     edit.disabled = editingId === entry.id;
     edit.addEventListener('click', () => setEditing(entry.id));
     const rename = el('button', 'button', 'Rename');

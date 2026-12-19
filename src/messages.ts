@@ -18,7 +18,7 @@ export type Message =
   | { type: 'SUBMISSION_OBSERVED'; requestId: string; form: FormSnapshot }
   | { type: 'GET_PENDING_SUBMISSION'; requestId: string; origin?: string }
   | { type: 'SAVE_FILLING'; requestId: string; draftId?: string; filling?: SavedFilling; name?: string; excludedKeys?: string[]; waitAfterFillMs?: number; fieldWaitAfterFillMs?: Record<string, number | null> }
-  | { type: 'UPDATE_FILLING'; requestId: string; id: string; name?: string; excludedKeys?: string[]; fieldValues?: Record<string, FieldValue>; fieldOrder?: string[]; waitAfterFillMs?: number; fieldWaitAfterFillMs?: Record<string, number | null> }
+  | { type: 'UPDATE_FILLING'; requestId: string; id: string; name?: string; url?: string; excludedKeys?: string[]; fieldValues?: Record<string, FieldValue>; fieldOrder?: string[]; waitAfterFillMs?: number; fieldWaitAfterFillMs?: Record<string, number | null> }
   | { type: 'DELETE_FILLING'; requestId: string; id: string }
   | { type: 'DELETE_SITE_FILLINGS'; requestId: string; origin: string }
   | { type: 'CLEAR_VAULT'; requestId: string }

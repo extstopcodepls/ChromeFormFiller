@@ -25,6 +25,8 @@ Select **Disable automatic vault locking** in **Settings** to keep an unlocked v
 
 Enable **Fill immediately when selecting a saved filling in the floating panel** in **Settings** to apply a saved filling with one click. The option is off by default, so clicking a saved filling opens its preview.
 
+Under **Your fillings**, select **Edit** to change a filling's name, URL, or field values. Enter a full HTTP or HTTPS URL. The extension matches the site and path and checks that the form is compatible. Query parameters and fragments are ignored. Wildcards are available in **Edit ignored URLs**.
+
 On the **Saved fillings** page, unlock the vault and use **Backup → Export JSON** to download your saved fillings. The file is unencrypted and may contain sensitive values and local file paths. To restore the fillings, unlock the destination vault and choose **Backup → Import JSON**. Import encrypts the restored fillings with the destination vault's key and skips IDs that are already present.
 
 To share individual fillings, select them under **Your fillings** and click **Export selected**. The download is an unencrypted JSON file containing the included form values. File names may be included, and recipients select attachments manually. To add the shared fillings, the recipient unlocks their vault and chooses **Import shared fillings**. Import encrypts the entries in the recipient's vault and skips any IDs already present.

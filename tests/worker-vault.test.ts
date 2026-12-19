@@ -126,6 +126,37 @@ describe('worker vault state', () => {
     expect(local['entry:first']).toBeUndefined();
   });
 
+  it('moves a saved filling to the edited URL and rejects invalid or unauthorized edits', async () => {
+    const form = {
+      origin: 'https://example.test', pathname: '/form', formId: 'checkout', formName: '',
+      actionOrigin: 'https://example.test', actionPath: '/submit', method: 'POST', fingerprint: 'form',
+    };
+    const movedForm = { ...form, origin: 'https://shop.example.test:8443', pathname: '/checkout/form' };
+    local.config = { enabledOrigins: [form.origin, movedForm.origin] };
+    await dispatch(unlockMessage);
+    const original = { id: 'checkout', name: 'Checkout', schemaVersion: 1, form, fields: [], createdAt: 1, updatedAt: 2 };
+    const backup = { format: 'form-filler-backup', version: 1, fillings: [original] };
+    expect(await dispatch({ type: 'IMPORT_BACKUP', requestId: 'seed', json: JSON.stringify(backup) }, optionsPage)).toMatchObject({ ok: true, importedCount: 1 });
+    const update = { type: 'UPDATE_FILLING', requestId: 'move', id: original.id, name: 'New checkout' } as const;
+    const sender = { url: `${form.origin}${form.pathname}`, tab: { id: 1, url: `${form.origin}${form.pathname}` } as chrome.tabs.Tab };
+    const movedUrl = `${movedForm.origin}${movedForm.pathname}?step=1#details`;
+
+    expect(await dispatch({ ...update, url: movedUrl }, sender)).toMatchObject({ ok: false });
+    for (const url of ['', '/checkout', 'https://[invalid', 'ftp://example.test/form', 'https://user:pass@example.test/form']) {
+      expect(await dispatch({ ...update, url }, optionsPage)).toMatchObject({ ok: false, error: 'Enter a full HTTP or HTTPS URL without credentials.' });
+    }
+    const list = { type: 'LIST_LIBRARY', requestId: 'library' } as const;
+    expect(await dispatch(list, optionsPage)).toMatchObject({ ok: true, fillings: [original] });
+
+    const moved = { ...original, name: 'New checkout', form: movedForm, updatedAt: expect.any(Number) };
+    expect(await dispatch({ ...update, url: movedUrl }, optionsPage)).toMatchObject({ ok: true, filling: moved });
+    expect(await dispatch(list, optionsPage)).toMatchObject({ ok: true, fillings: [moved] });
+    const matches: Message = { type: 'LIST_MATCHES', requestId: 'matches', form, fields: [] };
+    expect(await dispatch(matches, sender)).toMatchObject({ ok: true, matches: [] });
+    expect(await dispatch({ ...matches, form: movedForm }, { tab: { id: 2, url: movedUrl } as chrome.tabs.Tab }))
+      .toMatchObject({ ok: true, matches: [{ id: original.id, name: moved.name }] });
+  });
+
   it('shares only selected fillings and imports them without restoring local file paths', async () => {
     const form = { origin: 'https://example.test', pathname: '/form', formId: '', formName: '', actionOrigin: 'https://example.test', actionPath: '/submit', method: 'POST', fingerprint: 'form' };
     const file = {

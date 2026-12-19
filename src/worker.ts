@@ -26,6 +26,15 @@ function originFromUrl(url?: string): string | undefined {
   if (!url) return undefined;
   try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol) ? parsed.origin : undefined; } catch { return undefined; }
 }
+function parseFillingUrl(value: string): { origin: string; pathname: string } {
+  try {
+    const url = /^https?:\/\//i.test(value.trim()) ? new URL(value.trim()) : undefined;
+    if (url && !url.username && !url.password) return { origin: url.origin, pathname: url.pathname };
+  } catch {
+    // Report invalid URLs through the same editor error.
+  }
+  throw new Error('Enter a full HTTP or HTTPS URL without credentials.');
+}
 function permissionPattern(origin: string): string { const parsed = new URL(origin); return `${parsed.protocol}//${parsed.hostname}/*`; }
 function formKey(form: FormSnapshot['form']): string { return `${form.origin}|${form.pathname}|${form.formId}|${form.formName}|${form.formIndex ?? ''}|${form.fingerprint}`; }
 function fieldSummary(field: SavedFilling['fields'][number]): string { const value = field.value; if (value.tag === 'file') return value.files.map((file) => file.name).join(', ') || '(empty file selection)'; if (value.tag === 'options') return value.values.join(', ') || '(empty selection)'; if (value.tag === 'boolean') return String(value.value); if (value.tag === 'radio') return value.value ?? '(none selected)'; return value.value || '(empty)'; }
@@ -415,7 +424,35 @@ async function handle(message: Message, sender: chrome.runtime.MessageSender): P
     if (message.draftId) { await deleteDraftEnvelope(message.draftId); await setDraftIds((await getDraftIds()).filter((id) => id !== message.draftId)); }
     return { ok: true, requestId: message.requestId, filling };
   }
-  if (message.type === 'UPDATE_FILLING') { const envelope = await getEntryEnvelope(message.id); if (!envelope) throw new Error('Saved filling not found.'); const old = await decryptRecord<SavedFilling>(key, envelope); const updatedFields = old.fields.map((field) => { const candidate = message.fieldValues?.[field.descriptor.key]; return fieldWithWait({ ...field, value: candidate && valueMatchesKind(field.descriptor.kind, candidate) ? candidate : field.value, included: message.excludedKeys ? !message.excludedKeys.includes(field.descriptor.key) : field.included }, message.fieldWaitAfterFillMs); }); const fieldsByKey = new Map(updatedFields.map((field) => [field.descriptor.key, field])); const reorderedFields = message.fieldOrder ? [...message.fieldOrder].map((key) => fieldsByKey.get(key)).filter((field): field is SavedFilling['fields'][number] => !!field) : []; const orderedKeys = new Set(message.fieldOrder ?? []); const updated = { ...old, name: message.name?.trim() || old.name, fields: message.fieldOrder ? [...reorderedFields, ...updatedFields.filter((field) => !orderedKeys.has(field.descriptor.key))] : updatedFields, waitAfterFillMs: message.waitAfterFillMs === undefined ? old.waitAfterFillMs : normalizeWaitAfterFillMs(message.waitAfterFillMs), updatedAt: Date.now() }; await setEntryEnvelope(updated.id, await encryptRecord(key, updated)); return { ok: true, requestId: message.requestId, filling: updated };
+  if (message.type === 'UPDATE_FILLING') {
+    if (message.url !== undefined && sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL('library.html')) {
+      throw new Error('Change the URL from the saved fillings page.');
+    }
+    const address = message.url === undefined ? undefined : parseFillingUrl(message.url);
+    const envelope = await getEntryEnvelope(message.id);
+    if (!envelope) throw new Error('Saved filling not found.');
+    const old = await decryptRecord<SavedFilling>(key, envelope);
+    const updatedFields = old.fields.map((field) => {
+      const candidate = message.fieldValues?.[field.descriptor.key];
+      return fieldWithWait({
+        ...field,
+        value: candidate && valueMatchesKind(field.descriptor.kind, candidate) ? candidate : field.value,
+        included: message.excludedKeys ? !message.excludedKeys.includes(field.descriptor.key) : field.included,
+      }, message.fieldWaitAfterFillMs);
+    });
+    const fieldsByKey = new Map(updatedFields.map((field) => [field.descriptor.key, field]));
+    const reorderedFields = (message.fieldOrder ?? []).map((key) => fieldsByKey.get(key)).filter((field): field is SavedFilling['fields'][number] => !!field);
+    const orderedKeys = new Set(message.fieldOrder ?? []);
+    const updated: SavedFilling = {
+      ...old,
+      name: message.name?.trim() || old.name,
+      form: address ? { ...old.form, ...address } : old.form,
+      fields: message.fieldOrder ? [...reorderedFields, ...updatedFields.filter((field) => !orderedKeys.has(field.descriptor.key))] : updatedFields,
+      waitAfterFillMs: message.waitAfterFillMs === undefined ? old.waitAfterFillMs : normalizeWaitAfterFillMs(message.waitAfterFillMs),
+      updatedAt: Date.now(),
+    };
+    await setEntryEnvelope(updated.id, await encryptRecord(key, updated));
+    return { ok: true, requestId: message.requestId, filling: updated };
   }
   if (message.type === 'DELETE_FILLING') { const ids = await getEntryIds(); await deleteEntryEnvelope(message.id); await setEntryIds(ids.filter((id) => id !== message.id)); return { ok: true, requestId: message.requestId }; }
   if (message.type === 'DELETE_SITE_FILLINGS') { const entries = await allEntries(key); const remove = entries.filter((entry) => entry.form.origin === message.origin).map((entry) => entry.id); const ids = await getEntryIds(); for (const id of remove) await deleteEntryEnvelope(id); await setEntryIds(ids.filter((id) => !remove.includes(id))); return { ok: true, requestId: message.requestId }; }
